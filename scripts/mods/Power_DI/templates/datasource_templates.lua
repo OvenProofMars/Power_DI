@@ -206,7 +206,7 @@ local rpc_player_unit_exit_coherency = function (self, channel_id, game_object_i
 
     output_table[#output_table+1] = temp_table
 end
-local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id, server_index, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_specialization)
+local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id, server_index, _owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_specialization)
 
     local class_name = self.__class_name
     local output_table = buff_data_location_lookup(class_name)
@@ -233,7 +233,7 @@ local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id
     buff_lookup_table[server_index_uuid] = temp_table
     output_table[#output_table+1] = temp_table
 end
-local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff_template_id, server_index_array, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id)
+local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff_template_id, server_index_array, _owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id)
 
     local class_name = self.__class_name
     local output_table = buff_data_location_lookup(class_name)
@@ -1116,7 +1116,7 @@ end
 local PUME_update = function (self, unit, dt, t)
     local output_table = data_locations.PlayerUnitStatus()
     local active_player_states = mod.cache.active_player_states
-    local unit_data_extension = self._unit_data_extension
+    local unit_data_extension = ScriptUnit.extension(unit, "unit_data_system")
     local character_state_component = self._character_state_read_component
     local disabled_character_state_component = unit_data_extension:read_component("disabled_character_state")
     local state_name = character_state_component.state_name
