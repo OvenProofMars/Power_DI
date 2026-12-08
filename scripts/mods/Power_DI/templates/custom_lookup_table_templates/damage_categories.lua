@@ -28,6 +28,9 @@ local damage_profile_templates = {
         require("scripts/settings/equipment/weapon_templates/dual_shivs/settings_templates/dual_shivs_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/saws/settings_templates/saw_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/transonic_sword_transonic_knife/settings_templates/transonic_sword_transonic_knife_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/ogryn_hammers_2h/settings_templates/ogryn_hammer_2h_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/combat_sword_shields/settings_templates/combatsword_shield_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/mauls_2h/settings_templates/maul_2h_damage_profile_templates"),
     },
     ["mloc_2_ranged_weapon_damage"] = {
         require("scripts/settings/equipment/weapon_templates/force_staffs/settings_templates/force_staff_damage_profile_templates"),
@@ -57,6 +60,9 @@ local damage_profile_templates = {
         require("scripts/settings/equipment/weapon_templates/arc_rifle/settings_templates/arc_rifle_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/phosphor_pistol/settings_templates/phosphor_pistol_damage_profile_templates"),
         require("scripts/settings/equipment/weapon_templates/galvanic_rifle/settings_templates/galvanic_rifle_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/flamer_pistols/settings_templates/flamer_pistol_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/crossbows/settings_templates/crossbow_damage_profile_templates"),
+        require("scripts/settings/equipment/weapon_templates/melta_guns/settings_templates/melta_gun_damage_profile_templates"),
     },
   ["mloc_3_blitz_damage"] = {
         require("scripts/settings/damage/damage_profiles/grenade_damage_profile_templates"),
@@ -74,6 +80,7 @@ local damage_profile_templates = {
         require("scripts/settings/damage/damage_profiles/archetypes/ogryn_damage_profile_templates"),
         require("scripts/settings/damage/damage_profiles/archetypes/cryptic_damage_profile_templates"),
         require("scripts/settings/damage/damage_profiles/archetypes/adamant_damage_profile_templates"),
+        require("scripts/settings/damage/damage_profiles/archetypes/dauntless_damage_profile_templates"),
     },
     ["mloc_5_debuff_damage"] = {
         require("scripts/settings/damage/damage_profiles/buff_damage_profile_templates"),
@@ -82,6 +89,7 @@ local damage_profile_templates = {
         require("scripts/settings/damage/damage_profiles/prop_damage_profile_templates"),
         require("scripts/settings/damage/damage_profiles/minion_damage_profile_templates"),
         require("scripts/settings/damage/damage_profiles/trap_damage_profile_templates"),
+        require("scripts/settings/damage/damage_profiles/spillway_wizard_damage_profile_templates"),
     },
     ["mloc_7_other_damage"] = {
         require("scripts/settings/damage/damage_profiles/common_damage_profile_templates"),
@@ -148,8 +156,13 @@ damage_categories["cryptic_discharge_shock_damage"] = "mloc_4_combat_ability_dam
 damage_categories["cryptic_discharge_weapon_shock"] = "mloc_4_combat_ability_damage" -- Voltaic Emitter
 damage_categories["discharge_chain_jump_damage"] = "mloc_4_combat_ability_damage"       -- Voltaic Emitter
 damage_categories["cryptic_overload_keystone_debuff_explosion"] = "mloc_7_other_damage" -- Critical Power Overload
-damage_categories["force_field_explosion_damage "] = "mloc_3_blitz_damage" -- Integrated Refration Emitter
+damage_categories["force_field_explosion_damage"] = "mloc_3_blitz_damage" -- Integrated Refration Emitter
 damage_categories["force_field_chain_jump_damage"] = "mloc_3_blitz_damage" -- Integrated Refration Emitter (Voltaic Resistance)
+damage_categories["cryptic_arc_chain_lightning_link_damage"] = "mloc_3_blitz_damage"
+damage_categories["arc_damage_on_melee_hit"] = "mloc_5_debuff_damage"
+damage_categories["cryptic_discharge_explosion"] = "mloc_4_combat_ability_damage"
+damage_categories["cryptic_discharge_weapon_malfunction_explosion"] = "mloc_4_combat_ability_damage"
+damage_categories["dauntless_whip_electrocution"] = "mloc_5_debuff_damage"
 
 damage_profile_templates = nil
 
