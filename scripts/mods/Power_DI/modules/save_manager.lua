@@ -142,24 +142,41 @@ save_manager.update_index = function(mutate_history)
 end
 save_manager.save_user_data = function() return save_manager.update_index() end
 
-local function valid_index(data)
+local function normalize_index(data)
     if type(data) ~= "table" or type(data.sessions) ~= "table"
         or type(data.sessions_index) ~= "table"
         or (data.report_templates ~= nil and type(data.report_templates) ~= "table") then
         return false
     end
-    local count, seen = 0, {}
-    for key, id in pairs(data.sessions_index) do
-        if type(key) ~= "number" or key < 1 or key % 1 ~= 0
-            or type(id) ~= "string" or id == "" or seen[id] then return false end
+    local index = data.sessions_index
+    local last_position = {}
+    local count, max_position, changed = 0, 0, false
+    for position, id in pairs(index) do
+        if type(position) ~= "number" or position < 1 or position % 1 ~= 0
+            or type(id) ~= "string" or id == "" then return false end
         local header = data.sessions[id]
         if type(header) ~= "table" or header.session_id ~= id then return false end
-        seen[id] = true
+        local previous = last_position[id]
+        if previous then changed = true end
+        if not previous or position > previous then last_position[id] = position end
         count = count + 1
+        if position > max_position then max_position = position end
     end
-    if count ~= #data.sessions_index then return false end
-    for i = 1, count do if data.sessions_index[i] == nil then return false end end
-    return true
+    if max_position ~= count then return false end
+
+    -- Older versions appended reused IDs but only kept one header and archive per ID.
+    if changed then
+        local next_position = 1
+        for position = 1, count do
+            local id = index[position]
+            if last_position[id] == position then
+                index[next_position] = id
+                next_position = next_position + 1
+            end
+        end
+        for position = next_position, count do index[position] = nil end
+    end
+    return true, changed
 end
 
 save_manager.init = function(input_table)
@@ -189,7 +206,8 @@ save_manager.init = function(input_table)
         end)
     end
     save_manager.load("save_data"):next(function(data)
-        if not valid_index(data) then
+        local valid, migrated = normalize_index(data)
+        if not valid then
             set_storage_state("read_only")
             mod:error("Power DI save index is malformed; persistence is disabled")
             finish()
@@ -197,9 +215,15 @@ save_manager.init = function(input_table)
         end
         PDI.data.save_data = data
         set_storage_state("ready")
+        if migrated then
+            save_manager.save_user_data():catch(function(err)
+                mod:error("Power DI could not save migrated session index: %s", tostring(err))
+            end)
+        end
         load_archive()
     end, function(err)
-        if err == "NOT_FOUND" or (SaveSystem.NOT_FOUND ~= nil and err == SaveSystem.NOT_FOUND) then
+        if err == "STINGRAY_SAVEDATA_ERROR_MISSING" or err == "NOT_FOUND"
+            or (SaveSystem.NOT_FOUND ~= nil and err == SaveSystem.NOT_FOUND) then
             set_storage_state("ready")
             finish()
         else

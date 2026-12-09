@@ -50,7 +50,7 @@ save.init(pdi)
 manager.init(pdi)
 manager.open_view()
 assert(engine.renderer_count == 0, 'pending bootstrap must not create renderers')
-finish(disk.active.power_di, nil, SaveSystem.NOT_FOUND)
+finish(disk.active.power_di, nil, 'STINGRAY_SAVEDATA_ERROR_MISSING')
 local function session(id)
     return {info = {session_id = id}, datasources = {
         Events = {{group = 'same-profile-id', kind = 'row', amount = 1}},

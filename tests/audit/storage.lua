@@ -25,8 +25,12 @@ local save, sessions = PDI.save_manager, PDI.session_manager
 local boot = fixture.observe(save.init(PDI))
 local function pump() save.update(); fixture.pump() end
 local function complete(token, data, err) disk:finish(token, data, err); pump() end
-complete(disk.started[1], nil, SaveSystem.NOT_FOUND)
+-- Accept the PC missing-file error even without an exported NOT_FOUND constant.
+SaveSystem.NOT_FOUND = nil
+local errors_before_boot = #mod.errors
+complete(disk.started[1], nil, 'STINGRAY_SAVEDATA_ERROR_MISSING')
 assert(boot.done and boot.value == 'ready' and PDI.bootstrap_complete)
+assert(#mod.errors == errors_before_boot)
 
 -- Aliases serialize, capture an immutable submission, and load after both writes.
 local value = {n = 1}
@@ -110,6 +114,8 @@ assert(final and final ~= checkpoint and final.data.info.outcome == 'won' and fi
 complete(final)
 -- Index writes may follow the two payload completions in promise order.
 while disk.active.power_di do complete(disk.active.power_di) end
+local finished_header = PDI.data.save_data.sessions.A
+assert(finished_header.outcome == 'won' and finished_header.end_time == final.data.info.end_time)
 
 -- A rejected deletion leaves visible history intact.
 local deletion = fixture.observe(sessions.delete_session('A'))
@@ -119,16 +125,23 @@ complete(delete_token, nil, 'index error')
 assert(deletion.done and deletion.error and PDI.data.save_data.sessions.A)
 
 -- Corrupt index is read-only and never triggers writes, including lookup saves.
-local other_disk = fixture.install_save_system()
-local other = {promise = Promise, utilities = utilities, data = {}, session_manager = sessions}
-local other_save = fixture.load('modules/save_manager.lua')
-local other_boot = fixture.observe(other_save.init(other))
-other_disk:finish(other_disk.started[1], {sessions = 'bad', sessions_index = {}})
-other_save.update(); fixture.pump()
-assert(other_boot.done and other.storage_state == 'read_only' and other.bootstrap_complete)
-local denied = fixture.observe(other_save.save('game_lookup_tables', {}))
-fixture.pump()
-assert(denied.done and denied.error and #other_disk.started == 1)
+local function reject_index(data)
+    local native = fixture.install_save_system()
+    local other = {promise = Promise, utilities = utilities, data = {}, session_manager = sessions}
+    local other_save = fixture.load('modules/save_manager.lua')
+    local boot = fixture.observe(other_save.init(other))
+    native:finish(native.started[1], data)
+    other_save.update(); fixture.pump()
+    assert(boot.done and boot.value == 'read_only' and other.bootstrap_complete)
+    local denied = fixture.observe(other_save.save('game_lookup_tables', {}))
+    fixture.pump()
+    assert(denied.done and denied.error and #native.started == 1)
+end
+reject_index({sessions = 'bad', sessions_index = {}})
+local legacy_headers = {good = {session_id = 'good'}, wrong = {session_id = 'different'}}
+reject_index({sessions = legacy_headers, sessions_index = {'good', 'good', 'missing'}})
+reject_index({sessions = legacy_headers, sessions_index = {'good', 'good', 'wrong'}})
+reject_index({sessions = legacy_headers, sessions_index = {'good', [3] = 'good'}})
 
 -- A write queued during bootstrap stays ahead of a later read of its filename.
 local pending_disk = fixture.install_save_system()
@@ -154,7 +167,7 @@ local failed_boot = {promise = Promise, utilities = utilities, data = {}, sessio
 local failed_save = fixture.load('modules/save_manager.lua')
 failed_save.init(failed_boot)
 local waiting = fixture.observe(failed_save.save('game_lookup_tables', {}))
-failed_disk:finish(failed_disk.active.power_di, nil, 'NOT_FOUND: native unknown')
+failed_disk:finish(failed_disk.active.power_di, nil, 'STINGRAY_SAVEDATA_ERROR_MISSING: native unknown')
 failed_save.update(); fixture.pump()
 assert(failed_boot.storage_state == 'read_only' and waiting.error and #failed_disk.started == 1)
 
@@ -171,15 +184,26 @@ current_id, now = 'resume', 0
 local live = early.session_manager.resume_or_create_session()
 live.datasources.Events[1] = {id = 'new'}
 live.datasets.derived = {{id = 'stale'}}
-early_disk:finish(early_disk.started[1], {sessions = {resume = {session_id = 'resume'}}, sessions_index = {'resume'}})
+early_disk:finish(early_disk.started[1], {sessions = {resume = {session_id = 'resume'}}, sessions_index = {'resume', 'resume'}})
 early.save_manager.update(); fixture.pump()
 assert(early_disk.active.resume and early_disk.active.resume.kind == 'load')
+local migration = assert(early_disk.active.power_di)
+assert(migration.kind == 'save' and table.concat(migration.data.sessions_index, ',') == 'resume')
+early_disk:finish(migration, nil, 'migration write failed')
+early.save_manager.update(); fixture.pump()
+assert(mod.errors[#mod.errors]:find('migration write failed', 1, true))
 early_disk:finish(early_disk.active.resume, {info = {session_id = 'resume'}, datasources = {Events = {{id = 'old'}}}})
 early.save_manager.update(); fixture.pump()
 local resumed_write = early_disk.active.resume
 assert(resumed_write and resumed_write.kind == 'save' and not live.datasets.derived)
 assert(resumed_write.data.datasources.Events[1].id == 'old' and resumed_write.data.datasources.Events[2].id == 'new')
 assert(live.info.resumed and early.data.session_data == live)
+early_disk:finish(resumed_write)
+early.save_manager.update(); fixture.pump()
+local next_index = assert(early_disk.active.power_di)
+assert(table.concat(next_index.data.sessions_index, ',') == 'resume')
+early_disk:finish(next_index)
+early.save_manager.update(); fixture.pump()
 
 -- Distinct run payloads may finish in reverse; index order follows run entry.
 local ordered_disk = fixture.install_save_system()
@@ -315,9 +339,14 @@ local function indexed(id)
     return {session_id = id, start_time = 1}
 end
 fixture.load('Power_DI.lua')
-app_complete('power_di', {sessions = {oldA = indexed('oldA'), oldB = indexed('oldB')},
-    sessions_index = {'oldA', 'oldB'}, report_templates = {custom = {name = 'Custom'}}})
-app_complete('oldb', nil, 'archive load failed')
+app_complete('power_di', {sessions = {oldA = indexed('oldA'), oldB = indexed('oldB'), ['local'] = indexed('local')},
+    sessions_index = {'oldB', 'oldA', 'oldB', 'oldA', 'oldB'}, report_templates = {custom = {name = 'Custom'}}})
+local upgraded = app_complete('power_di')
+assert(upgraded.kind == 'save' and table.concat(upgraded.data.sessions_index, ',') == 'oldA,oldB')
+assert(upgraded.data.sessions.oldA.start_time == 1 and upgraded.data.sessions.oldB.start_time == 1)
+assert(upgraded.data.sessions['local'].session_id == 'local')
+assert(upgraded.data.report_templates.custom.name == 'Custom')
+app_complete('oldb', nil, 'STINGRAY_SAVEDATA_ERROR_MISSING')
 assert(mod.get_loaded_session_id() == 'local')
 assert(not app_disk.active.power_di, 'unreadable latest archive must not rewrite history')
 
