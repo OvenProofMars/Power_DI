@@ -7,6 +7,9 @@ datasource_manager.datasource_templates = {}
 datasource_manager.registered_datasources = {}
 datasource_manager.registered_datasource_hooks = {}
 datasource_manager.session_datasource_proxies = {}
+datasource_manager.checkpoint_modes = {}
+datasource_manager.checkpoint_deletion = {}
+local checkpoint_changes = setmetatable({}, {__mode = "k"})
 local installed_hooks = {}
 local capture_failures = {}
 
@@ -14,6 +17,21 @@ local capture_failures = {}
 local function get_session_datasource(datasource_name)
     local datasources = PDI.data.session_data and PDI.data.session_data.datasources
     return datasources and datasources[datasource_name]
+end
+
+datasource_manager.record_keyed = function(sources, name, key, value)
+    sources[name][key] = value
+    local changes = checkpoint_changes[sources]
+    if not changes then changes = {}; checkpoint_changes[sources] = changes end
+    local changed = changes[name]
+    if not changed then changed = {}; changes[name] = changed end
+    changed[key] = value == nil and datasource_manager.checkpoint_deletion or value
+end
+
+datasource_manager.take_checkpoint_changes = function(sources)
+    local changes = checkpoint_changes[sources]
+    checkpoint_changes[sources] = nil
+    return changes
 end
 
 --Initializing the component, loads and registers the datasource templates--
@@ -25,7 +43,16 @@ datasource_manager.init = function(input_table)
 
     for _, datasource_template in ipairs(datasource_templates) do
         local datasource_name = datasource_template.name
-        data_locations[datasource_name] = mod.datasources.register_datasource(datasource_template)
+        local accessor = mod.datasources.register_datasource(datasource_template)
+        if datasource_name == "UnitSpawnerManager" or datasource_name == "PlayerProfiles" then
+            datasource_manager.checkpoint_modes[datasource_name] = "keyed"
+            data_locations[datasource_name] = function(key, value)
+                datasource_manager.record_keyed(PDI.data.session_data.datasources, datasource_name, key, value)
+            end
+        else
+            if datasource_name ~= "Players" then datasource_manager.checkpoint_modes[datasource_name] = "append" end
+            data_locations[datasource_name] = accessor
+        end
     end
 end
 

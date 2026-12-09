@@ -8,6 +8,8 @@ local recoveries = setmetatable({}, {__mode = "k"})
 local publications = setmetatable({}, {__mode = "k"})
 local live_tokens = setmetatable({}, {__mode = "k"})
 local archive_tokens = setmetatable({}, {__mode = "k"})
+local retired_checkpoints = setmetatable({}, {__mode = "k"})
+local archive_job, archive_window, archive_attempts
 local initial_history
 
 local function session_id()
@@ -43,6 +45,7 @@ session_manager.new = function()
         resistance = difficulty and difficulty:get_initial_resistance(),
         start_time = os.time(), resumed = false
     }, datasources = {}}
+    if id ~= "local" then session.checkpoint_id = Application.guid() end
     invalidate(id)
     live_tokens[session] = token(id)
     if id ~= "local" and not run_order[id] then
@@ -77,19 +80,121 @@ session_manager.new = function()
     return session
 end
 
-session_manager.load_session = function(id)
+session_manager.load_session = function(id, allowed)
     local captured_token = token(id)
+    local header = PDI.data.save_data.sessions[id]
+    local checkpoint_id = header and header.checkpoint_id
     return PDI.save_manager.load(id):next(function(session)
+        if allowed and not allowed() then return false end
         if type(session) ~= "table" or type(session.info) ~= "table"
             or session.info.session_id ~= id or type(session.datasources) ~= "table" then
             error("Invalid Power DI session: "..tostring(id))
         end
+        if (session.info.end_time or session.checkpoint_archived)
+            and (not checkpoint_id or checkpoint_id == session.checkpoint_id) then
+            if session.info.end_time then PDI.checkpoint_manager.reclaim(session.checkpoint_id) end
+            return session
+        end
+        local active_id = checkpoint_id or session.checkpoint_id
+        if active_id then return PDI.checkpoint_manager.load(active_id, id, session, allowed) end
+        return session
+    end, function(err)
+        if allowed and not allowed() then return false end
+        if checkpoint_id and PDI.save_manager.is_missing(err) then
+            return PDI.checkpoint_manager.load(checkpoint_id, id, nil, allowed)
+        end
+        return PDI.promise.rejected(err)
+    end):next(function(session)
+        if not session or (allowed and not allowed()) then return false end
         session_manager.prepare_session(session)
         archive_tokens[session] = captured_token
         return session
-    end, function(err)
-        return PDI.promise.rejected(err)
     end)
+end
+
+local function archive_failed(job, err)
+    archive_job = nil
+    if job.allowed() then
+        local message = type(err) == "table" and err.message or err
+        mod:error("Power DI could not archive unfinished session %s: %s", job.id, tostring(message))
+    end
+end
+
+session_manager.archive_abandoned_checkpoints = function(destination_for)
+    local destination = not recording and destination_for()
+    if not destination or destination == "local" then
+        archive_window = nil
+        return
+    end
+    if not PDI.bootstrap_complete or PDI.storage_state ~= "ready" then return end
+    if archive_window ~= destination then
+        archive_window = destination
+        archive_attempts = {}
+    end
+    if not PDI.save_manager.is_idle() then return end
+
+    local job = archive_job
+    if job then
+        if job.waiting then return end
+        if not job.allowed() then archive_job = nil; return end
+        job.waiting = true
+        if job.written then
+            PDI.save_manager.update_index(function(draft)
+                local header = draft.sessions[job.id]
+                if header and header.checkpoint_id == job.owner then
+                    header.checkpoint_id = nil
+                    PDI.checkpoint_manager.release(draft, job.owner)
+                end
+            end, job.allowed):next(function() archive_job = nil end, function(err) archive_failed(job, err) end)
+        else
+            -- The loader owns this reconstruction. Nothing visible to capture or reports is submitted.
+            local archive = job.archive
+            job.archive = nil
+            local header = PDI.data.save_data.sessions[job.id]
+            if header.mission_data then archive.info.mission_data = PDI.utilities.safe_clone(header.mission_data) end
+            PDI.save_manager.save_snapshot(job.id, {
+                info = archive.info, datasources = archive.datasources,
+                checkpoint_id = job.owner, checkpoint_archived = true,
+            }, "checkpoint_archive", nil, job.allowed):next(function()
+                job.written, job.waiting = true, false
+            end, function(err) archive_failed(job, err) end)
+        end
+        return
+    end
+
+    if not archive_attempts then return end
+    local data = PDI.data.save_data
+    local banks = data.checkpoint_banks
+    if not banks or not next(banks) then return end
+    for _, id in ipairs(data.sessions_index) do
+        local header = data.sessions[id]
+        local owner = header.checkpoint_id
+        if id ~= destination and owner and not archive_attempts[owner] then
+            archive_attempts[owner] = true
+            if PDI.checkpoint_manager.owns_bank(owner) then
+                local captured_token = token(id)
+                job = {id = id, owner = owner, waiting = true, allowed = function()
+                    local incoming = destination_for()
+                    local current = PDI.data.save_data.sessions[id]
+                    return not recording and incoming and incoming ~= "local" and incoming ~= id
+                        and token(id) == captured_token and current and current.checkpoint_id == owner
+                end}
+                archive_job = job
+                session_manager.load_session(id, job.allowed):next(function(archive)
+                    if not archive or not job.allowed() then archive_job = nil; return end
+                    if archive.checkpoint_id ~= owner then
+                        archive_failed(job, "archive belongs to a different checkpoint")
+                        return
+                    end
+                    job.written = archive.checkpoint_archived or archive.info.end_time ~= nil
+                    if not job.written then job.archive = archive end
+                    job.waiting = false
+                end, function(err) archive_failed(job, err) end)
+                return
+            end
+        end
+    end
+    archive_attempts = nil
 end
 
 local function merge_sources(current, previous)
@@ -123,6 +228,8 @@ local function reconcile_session(session, archive)
     session.info.start_time = archive.info.start_time or session.info.start_time
     session.info.resumed = true
     PDI.dataset_manager.invalidate_session(session)
+    if archive.checkpoint_archived then retired_checkpoints[session] = archive.checkpoint_id end
+    session.resumed_checkpoint = PDI.checkpoint_manager.resume(session, archive)
 end
 
 local function insert_ordered(draft, id)
@@ -146,8 +253,13 @@ local function save_recording(session, checkpoint)
     local recovery = recoveries[session] or PDI.save_manager.bootstrap
     local function persist()
         if PDI.storage_state ~= "ready" then error("Persistence is unavailable") end
-        if token(id) ~= captured_token or (checkpoint and recording ~= session) then return false end
-        local publish = not checkpoint or not PDI.data.save_data.sessions[id]
+        local function current()
+            return token(id) == captured_token and (not checkpoint or recording == session)
+        end
+        if not current() then return false end
+        if not checkpoint and session.resumed_checkpoint and not session.info.end_time then return true end
+        local header = PDI.data.save_data.sessions[id]
+        local publish = not checkpoint or not header or header.checkpoint_id ~= session.checkpoint_id
         if publish and not initial_history then
             initial_history = {}
             for _, existing in ipairs(PDI.data.save_data.sessions_index) do
@@ -155,14 +267,24 @@ local function save_recording(session, checkpoint)
             end
         end
         local info = publish and PDI.utilities.safe_clone(session.info)
-        local data = checkpoint and {info = session.info, datasources = session.datasources} or session
-        local saved = PDI.save_manager.save(id, data, checkpoint and "checkpoint" or "session")
+        local saved
+        if checkpoint then
+            saved = PDI.checkpoint_manager.save(session, current)
+        else
+            saved = PDI.save_manager.save(id, session, "session")
+        end
         if not publish then return saved end
-        return saved:next(function()
-            if token(id) ~= captured_token then return false end
+        return saved:next(function(success)
+            if not success or token(id) ~= captured_token then return false end
             return PDI.save_manager.update_index(function(draft)
                 if token(id) ~= captured_token then return end
                 info.mission_data = PDI.utilities.safe_clone(session.info.mission_data)
+                PDI.checkpoint_manager.release(draft, retired_checkpoints[session])
+                if info.end_time then
+                    PDI.checkpoint_manager.release(draft, session.checkpoint_id)
+                else
+                    info.checkpoint_id = session.checkpoint_id
+                end
                 draft.sessions[id] = info
                 insert_ordered(draft, id)
             end)
@@ -170,8 +292,8 @@ local function save_recording(session, checkpoint)
     end
     local previous = publications[session]
     local publication
-    if checkpoint and previous and not PDI.data.save_data.sessions[id] then
-        -- Wait for the first header write before deciding whether this checkpoint must publish it.
+    if checkpoint and previous then
+        -- Let the entry's index write settle before deciding whether the manifest must publish the first header.
         publication = recovery:next(function()
             return previous:next(persist, persist)
         end)
@@ -189,6 +311,7 @@ session_manager.save_session = function(session)
     if session.info.session_id == "local" then return PDI.promise.resolved(false) end
     local id = session.info.session_id
     if archive_tokens[session] ~= token(id) or not PDI.data.save_data.sessions[id]
+        or (session.checkpoint_id and not session.info.end_time)
         or (recording and recording.info.session_id == id) then
         return PDI.promise.resolved(false)
     end
@@ -197,6 +320,8 @@ end
 session_manager.delete_session = function(id)
     invalidate(id)
     return PDI.save_manager.update_index(function(draft)
+        local header = draft.sessions[id]
+        if header then PDI.checkpoint_manager.release(draft, header.checkpoint_id) end
         draft.sessions[id] = nil
         for i = #draft.sessions_index, 1, -1 do
             if draft.sessions_index[i] == id then table.remove(draft.sessions_index, i) end
@@ -248,6 +373,7 @@ session_manager.finish_recording = function(status)
     recording = nil
     recent = session
     PDI.save_manager.stop_checkpoints(session)
+    session.resumed_checkpoint = nil
     session.info.status = status or session.info.status
     session.info.end_time = session.info.end_time or os.time()
     save_recording(session)

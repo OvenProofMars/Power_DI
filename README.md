@@ -120,9 +120,12 @@ Mod settings screen
 * Toggle force report generation. When enabled will force Power DI to always generate the report, bypassing the cache.
 * Clear user reports templates. Create a keybinding used to delete all user reports.
 * Development testing. Keybinding used during development, shouldn't be used.
-* Auto save. Periodically save recorded mission data so it can be recovered after a crash or disconnect.
+* Auto save. Saves new mission events in small chunks over several updates. A checkpoint becomes recoverable only after all of its chunks are saved; an interrupted write leaves the previous checkpoint available. Completed missions still use the standard archive.
+  Checkpoint files are reused after the completed archive and its index update succeed, or when you delete an unfinished session. If the pool is full, Power DI keeps existing recovery data instead of overwriting it. Older checkpoint files are not deleted.
+  When you move on to a different mission, Power DI can save an abandoned checkpoint as a regular, still-unfinished archive and free its bank. It does this during mission initialization or on a results/menu screen, deferring work if gameplay starts first. Rejoining the same mission leaves its checkpoint in place.
 * Auto save interval. Interval between auto saves, in seconds.
 * Save timing. Off by default. When enabled, search the Darktide console log for `Save timing`. Compare snapshot cloning, index preparation, and native start/poll/close costs (milliseconds). `token_wait` is elapsed time, not time spent blocking the game; `update_dt_peak` is the longest update interval observed while polling.
+  For chunked autosaves, compare `prepare` (assembling a chunk) with `native_start` (submitting it to Stingray).
   `payload_entries` counts all table entries in the submitted snapshot. `payload_scalar_bytes` estimates its scalar data size (string bytes, 8 bytes per number, 1 per boolean, including keys); it is not the encoded file size. `size_scan` is the diagnostic counting pass, timed separately after the save completes.
 * Maximum cycles. Maximum number of loops the calculations will be allowed to do per frame. Higher numbers could impact fps.
 * Debug mode. Enable to print additional info to the console.

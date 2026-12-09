@@ -2,7 +2,8 @@ local root = rawget(_G, "PDI_ROOT") or "scripts/mods/Power_DI"
 local darktide = rawget(_G, "DARKTIDE_SOURCE") or os.getenv("DARKTIDE_SOURCE") or "/mnt/c/Staging/Darktide-Source-Code"
 package.path = darktide .. "/?.lua;" .. package.path
 BUILD = "release"
-Application = {}
+local guid = 0
+Application = {guid = function() guid = guid + 1; return "test-" .. guid end}
 APPLICATION_SETTINGS = {game_version = "1.14.0"}
 Log = {error = function() end, warning = function() end}
 Mods = {lua = {loadstring = loadstring}}
@@ -164,7 +165,7 @@ function mod:hook_safe(object, method, handler)
 end
 
 function fixture.install_save_system()
-    local disk = {started = {}, closed = {}, active = {}}
+    local disk = {started = {}, closed = {}, active = {}, files = {}}
     local function start(kind, filename, data)
         local failure = disk.fail_start and disk.fail_start(filename, kind)
         if failure then error(failure, 0) end
@@ -176,7 +177,13 @@ function fixture.install_save_system()
     end
     function disk:finish(token, data, err)
         assert(token and self.active[token.filename] == token, "token is not active")
+        if token.kind == "save" and not err then self.files[token.filename] = token.data end
         token.progress = {done = true, data = data, error = err}
+    end
+    function disk:complete(token)
+        if token.kind == "save" then self:finish(token); return end
+        local data = self.files[token.filename]
+        self:finish(token, data, data == nil and "STINGRAY_SAVEDATA_ERROR_MISSING" or nil)
     end
     SaveSystem = {
         NOT_FOUND = {},

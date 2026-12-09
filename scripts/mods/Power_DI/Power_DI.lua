@@ -77,9 +77,22 @@ PDI.lookup_manager.init(PDI)
 
 mod.get_loaded_session_id = PDI.session_manager.get_loaded_session_id
 
+local archive_windows = {
+    GameplayStateInit = true, StateGameScore = true, StateExitToMainMenu = true, StateMainMenu = true,
+}
+local archive_state, last_mission_id
+local function archive_destination()
+    if archive_state == "GameplayStateInit" then
+        -- Wait for the incoming connection and mission mode, not the outgoing hub connection.
+        return PDI.utilities.in_game() and Managers.connection:session_id() or nil
+    end
+    return archive_state and last_mission_id
+end
+
 --Main update loop--
 function mod.update(dt)
     PDI.save_manager.update(dt)
+    PDI.session_manager.archive_abandoned_checkpoints(archive_destination)
     PDI.coroutine_manager.update()
 end
 
@@ -96,8 +109,14 @@ local previous_state_name
 
 -- Triggers for initializing and finalizing a session.
 function mod.on_game_state_changed(status, state_name)
+    if status == "exit" and state_name == archive_state then archive_state = nil end
+    if status == "enter" then
+        if archive_windows[state_name] then archive_state = state_name end
+        if state_name == "GameplayStateRun" then archive_state = nil end
+    end
     if state_name == "GameplayStateRun" and status == "enter" and PDI.utilities.in_game() then
-        PDI.session_manager.resume_or_create_session()
+        local session = PDI.session_manager.resume_or_create_session()
+        if session.info.session_id ~= "local" then last_mission_id = session.info.session_id end
         PDI.datasource_manager.activate_hooks()
         mod:enable_all_hooks()
     elseif state_name == "GameplayStateRun" and status == "exit" then

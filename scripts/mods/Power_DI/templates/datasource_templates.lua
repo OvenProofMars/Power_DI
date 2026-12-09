@@ -314,7 +314,6 @@ end
 local add_network_unit = function(self, unit, game_object_id, is_husk)
     local go_field = GameSession.game_object_field
     local has_go_field = GameSession.has_game_object_field
-    local output_table = data_locations.UnitSpawnerManager()
     local game_session = managers_state.game_session:game_session()
     local unit_spawner_manager = managers_state.unit_spawner
     local unit_template_name = self._unit_template_network_lookup[go_field(game_session, game_object_id, "unit_template")]
@@ -327,10 +326,10 @@ local add_network_unit = function(self, unit, game_object_id, is_husk)
         local player_target = owner_peer_id and Managers.player:player(owner_peer_id, local_player_id)
         if player_target:is_human_controlled() then
             local player_profile = player_target:profile()
-            local players_table = data_locations.PlayerProfiles()
-            players_table[unit_uuid] = utilities.copy(player_profile)
+            local profile_snapshot = utilities.copy(player_profile)
             unit_name = player_profile and player_profile.name
-            utilities.clean_table_for_saving(players_table[unit_uuid])
+            utilities.clean_table_for_saving(profile_snapshot)
+            data_locations.PlayerProfiles(unit_uuid, profile_snapshot)
         end
     elseif has_go_field(game_session, game_object_id, "breed_id") then
         local breed_id = go_field(game_session, game_object_id, "breed_id")
@@ -359,7 +358,7 @@ local add_network_unit = function(self, unit, game_object_id, is_husk)
     temp_table.owner_unit_uuid = owner_unit and get_unit_uuid(owner_unit)
     temp_table.owner_unit_position = owner_unit and get_position(owner_unit)
 
-    output_table[unit_uuid] = temp_table
+    data_locations.UnitSpawnerManager(unit_uuid, temp_table)
 end
 local rpc_start_boss_encounter = function(self, channel_id, unit_id)
     local output_table = data_locations.BossSystem()

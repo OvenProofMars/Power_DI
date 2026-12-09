@@ -5,6 +5,7 @@ local auto_save_interval = mod:get("auto_save_interval")
 local save_timing = mod:get("save_timing")
 local start_counter = Application.query_performance_counter
 local counter_ms = Application.time_since_query
+local time_since_launch = Application.time_since_launch
 local save_manager = {queue = {}}
 local lanes = {}
 local index_queue = {}
@@ -48,13 +49,16 @@ end
 
 local function log_save_timing(request, result)
     local timing = request.timing
-    local scan_started = counter_ms(timing.counter)
-    local entries, bytes = payload_size(request.data)
-    local size_scan = counter_ms(timing.counter) - scan_started
-    Log.info("Power_DI", "Save timing [%s] %s (ms): index_prepare=%.2f clone=%.2f queue=%.2f native_start=%.2f poll_peak=%.2f native_close=%.2f token_wait=%.2f update_dt_peak=%.2f size_scan=%.2f; payload_entries=%d payload_scalar_bytes=%d",
-        timing.label, result, timing.index_prepare or 0, timing.clone,
+    local size = "size_scan=n/a; payload_entries=n/a payload_scalar_bytes=n/a"
+    if not timing.scan_allowed or timing.scan_allowed() then
+        local scan_started = start_counter()
+        local entries, bytes = payload_size(request.data)
+        size = string.format("size_scan=%.2f; payload_entries=%d payload_scalar_bytes=%d", counter_ms(scan_started), entries, bytes)
+    end
+    Log.info("Power_DI", "Save timing [%s] %s (ms): index_prepare=%.2f prepare=%.2f clone=%.2f queue=%.2f native_start=%.2f poll_peak=%.2f native_close=%.2f token_wait=%.2f update_dt_peak=%.2f %s",
+        timing.label, result, timing.index_prepare or 0, timing.prepare or 0, timing.clone,
         timing.queue or 0, timing.native_start or 0, timing.poll_peak,
-        timing.native_close or 0, timing.token_wait or 0, timing.update_dt_peak * 1000, size_scan, entries, bytes)
+        timing.native_close or 0, timing.token_wait or 0, timing.update_dt_peak * 1000, size)
 end
 
 local function start_native(request)
@@ -66,11 +70,11 @@ local function start_native(request)
     end
     local timing = request.timing
     if timing then
-        local started = counter_ms(timing.counter)
-        timing.queue = started - timing.submitted
+        timing.queue = (time_since_launch() - timing.submitted) * 1000
+        local started = start_counter()
         local ok, token, native_error = pcall(SaveSystem.auto_save, request.filename, request.data)
-        timing.native_returned = counter_ms(timing.counter)
-        timing.native_start = timing.native_returned - started
+        timing.native_start = counter_ms(started)
+        timing.native_returned = time_since_launch()
         return ok, token, native_error
     end
     return pcall(SaveSystem.auto_save, request.filename, request.data)
@@ -109,46 +113,59 @@ local function submit(filename, kind, data, timing)
     return request.promise
 end
 
-save_manager.save = function(name, data, label, index_prepare)
+local function submit_snapshot(name, snapshot, label, index_prepare, prepare, clone, scan_allowed)
+    local timing
+    if save_timing then
+        timing = {
+            label = label or "save", index_prepare = index_prepare, prepare = prepare, clone = clone or 0,
+            submitted = time_since_launch(), poll_peak = 0, update_dt_peak = 0,
+            scan_allowed = scan_allowed,
+        }
+    end
+    return submit(filename_for(name), "save", snapshot, timing)
+end
+
+save_manager.save = function(name, data, label, index_prepare, scan_allowed)
     if PDI.storage_state == "read_only" then
         return PDI.promise.rejected("Persistence is unavailable")
     end
-    local filename = filename_for(name)
-    if not save_timing then
-        return submit(filename, "save", PDI.utilities.safe_clone(data))
-    end
-    local counter = start_counter()
+    local counter = save_timing and start_counter()
     local snapshot = PDI.utilities.safe_clone(data)
-    local submitted = counter_ms(counter)
-    return submit(filename, "save", snapshot, {
-        label = label or "save", index_prepare = index_prepare, clone = submitted,
-        counter = counter, submitted = submitted, poll_peak = 0, update_dt_peak = 0,
-    })
+    local clone = counter and counter_ms(counter)
+    return submit_snapshot(name, snapshot, label, index_prepare, nil, clone, scan_allowed)
+end
+
+save_manager.save_snapshot = function(name, snapshot, label, prepare_ms, scan_allowed)
+    if PDI.storage_state == "read_only" then
+        return PDI.promise.rejected("Persistence is unavailable")
+    end
+    return submit_snapshot(name, snapshot, label, nil, prepare_ms, nil, scan_allowed)
 end
 save_manager.load = function(name) return submit(filename_for(name), "load") end
+save_manager.is_idle = function() return not index_busy and not next(lanes) end
 
 local function handle_queue(dt)
     local i = 1
     while i <= #save_manager.queue do
         local request = save_manager.queue[i]
         local timing = request.timing
-        local poll_started = timing and counter_ms(timing.counter)
+        local poll_started = timing and start_counter()
         local progress = SaveSystem.progress(request.token)
         if timing then
-            local polled = counter_ms(timing.counter)
-            timing.poll_peak = math.max(timing.poll_peak, polled - poll_started)
+            local polled = counter_ms(poll_started)
+            timing.poll_peak = math.max(timing.poll_peak, polled)
             timing.update_dt_peak = math.max(timing.update_dt_peak, dt)
-            if progress and progress.done then timing.token_wait = polled - timing.native_returned end
+            if progress and progress.done then timing.token_wait = (time_since_launch() - timing.native_returned) * 1000 end
         end
         if progress and progress.done then
             table.remove(save_manager.queue, i)
             local lane = lanes[request.filename]
             lane.active = nil
             table.remove(lane, 1)
-            local close_started = timing and counter_ms(timing.counter)
+            local close_started = timing and start_counter()
             SaveSystem.close(request.token)
             if timing then
-                timing.native_close = counter_ms(timing.counter) - close_started
+                timing.native_close = counter_ms(close_started)
                 log_save_timing(request, progress.error and "write_failed" or "ok")
             end
             if progress.error then
@@ -187,6 +204,7 @@ local function pump_index()
             if operation.mutate then
                 PDI.data.save_data.sessions = draft.sessions
                 PDI.data.save_data.sessions_index = draft.sessions_index
+                PDI.data.save_data.checkpoint_banks = draft.checkpoint_banks
             end
             operation.promise:resolve(result)
         else
@@ -195,16 +213,16 @@ local function pump_index()
         pump_index()
     end
     if not ok then finish(false, err); return end
-    save_manager.save("save_data", draft, "index", index_prepare):next(function(value) finish(true, value) end,
+    save_manager.save("save_data", draft, "index", index_prepare, operation.scan_allowed):next(function(value) finish(true, value) end,
         function(reason) finish(false, reason) end)
 end
 
-save_manager.update_index = function(mutate_history)
+save_manager.update_index = function(mutate_history, scan_allowed)
     local promise = PDI.promise:new()
     if PDI.storage_state ~= "ready" then
         promise:reject("Persistence is unavailable")
     else
-        index_queue[#index_queue + 1] = {mutate = mutate_history, promise = promise}
+        index_queue[#index_queue + 1] = {mutate = mutate_history, promise = promise, scan_allowed = scan_allowed}
         pump_index()
     end
     return promise
@@ -214,7 +232,8 @@ save_manager.save_user_data = function() return save_manager.update_index() end
 local function normalize_index(data)
     if type(data) ~= "table" or type(data.sessions) ~= "table"
         or type(data.sessions_index) ~= "table"
-        or (data.report_templates ~= nil and type(data.report_templates) ~= "table") then
+        or (data.report_templates ~= nil and type(data.report_templates) ~= "table")
+        or not PDI.checkpoint_manager.valid_pool(data.checkpoint_banks) then
         return false
     end
     local index = data.sessions_index
@@ -250,6 +269,8 @@ end
 
 save_manager.init = function(input_table)
     PDI = input_table
+    PDI.checkpoint_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\checkpoint_manager]])
+    PDI.checkpoint_manager.init(PDI)
     PDI.storage_state = "pending"
     PDI.bootstrap_complete = false
     PDI.data.save_data = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\save_data_template]])
@@ -291,8 +312,7 @@ save_manager.init = function(input_table)
         end
         load_archive()
     end, function(err)
-        if err == "STINGRAY_SAVEDATA_ERROR_MISSING" or err == "NOT_FOUND"
-            or (SaveSystem.NOT_FOUND ~= nil and err == SaveSystem.NOT_FOUND) then
+        if save_manager.is_missing(err) then
             set_storage_state("ready")
             finish()
         else
@@ -304,6 +324,11 @@ save_manager.init = function(input_table)
     return completion
 end
 
+save_manager.is_missing = function(err)
+    return err == "STINGRAY_SAVEDATA_ERROR_MISSING" or err == "NOT_FOUND"
+        or (SaveSystem.NOT_FOUND ~= nil and err == SaveSystem.NOT_FOUND)
+end
+
 save_manager.start_checkpoints = function(session)
     checkpoint_owner = session
     checkpoint_pending = false
@@ -312,6 +337,7 @@ save_manager.start_checkpoints = function(session)
 end
 save_manager.stop_checkpoints = function(session)
     if checkpoint_owner == session then checkpoint_owner = nil; checkpoint_deadline = nil end
+    PDI.checkpoint_manager.cancel(session)
 end
 local function auto_save()
     if not checkpoint_owner or not auto_save_setting or not PDI.bootstrap_complete or PDI.storage_state ~= "ready" then return end
@@ -325,9 +351,14 @@ local function auto_save()
         if checkpoint_owner == owner then checkpoint_pending = false end
     end, function(err)
         if checkpoint_owner == owner then checkpoint_pending = false end
-        mod:error("Power DI checkpoint failed: %s", tostring(err))
+        local message = type(err) == "table" and err.message or err
+        mod:error("Power DI checkpoint failed: %s", tostring(message))
     end)
 end
-save_manager.update = function(dt) handle_queue(dt or 0); auto_save() end
+save_manager.update = function(dt)
+    handle_queue(dt or 0)
+    auto_save()
+    PDI.checkpoint_manager.update()
+end
 save_manager.register_filename = function(name, filename) save_manager.filenames[name] = filename end
 return save_manager
