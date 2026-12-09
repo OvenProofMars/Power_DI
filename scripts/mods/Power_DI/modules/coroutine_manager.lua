@@ -12,7 +12,7 @@ local function iterate_queue()
     if item then
         local status, output = coroutine.resume(item.co)
         if status == true then
-            if output ~= coroutine then
+            if coroutine.status(item.co) == "dead" then
                 table.remove(queue, 1)
                 item.promise:resolve(output)
             end

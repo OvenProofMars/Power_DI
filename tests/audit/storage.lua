@@ -1,0 +1,381 @@
+local fixture = dofile('tests/audit/fixture.lua')
+local mod, Promise = fixture.mod, fixture.Promise
+fixture.parse('modules/save_manager.lua', 'modules/session_manager.lua', 'Power_DI.lua')
+local disk = fixture.install_save_system()
+mod.settings.auto_save = true
+mod.settings.auto_save_interval = 30
+local now, current_id = 0, 'A'
+mod.utilities = {get_gameplay_time = function() return now end}
+Managers = {
+    connection = {session_id = function() return current_id end},
+    state = {}, player = {local_player = function() end},
+    mechanism = {backend_mission_id = function() end}
+}
+local utilities = fixture.load('modules/utilities.lua')
+local PDI = {promise = Promise, utilities = utilities, data = {}}
+utilities.init(PDI)
+PDI.datasource_manager = fixture.load('modules/datasource_manager.lua')
+PDI.datasource_manager.registered_datasources = {Events = {}, PlayerProfiles = {}, UnitSpawnerManager = {}}
+PDI.dataset_manager = fixture.load('modules/dataset_manager.lua')
+PDI.report_manager = fixture.load('modules/report_manager.lua')
+PDI.session_manager = fixture.load('modules/session_manager.lua')
+PDI.session_manager.init(PDI)
+PDI.save_manager = fixture.load('modules/save_manager.lua')
+local save, sessions = PDI.save_manager, PDI.session_manager
+local boot = fixture.observe(save.init(PDI))
+local function pump() save.update(); fixture.pump() end
+local function complete(token, data, err) disk:finish(token, data, err); pump() end
+complete(disk.started[1], nil, SaveSystem.NOT_FOUND)
+assert(boot.done and boot.value == 'ready' and PDI.bootstrap_complete)
+
+-- Aliases serialize, capture an immutable submission, and load after both writes.
+local value = {n = 1}
+local first = fixture.observe(save.save('A-B', value))
+value.n = 2
+local second = fixture.observe(save.save('a_b', value))
+value.n = 3
+local read = fixture.observe(save.load('A-B'))
+local t1 = disk.active.a_b
+assert(t1.data.n == 1)
+complete(t1)
+local t2 = disk.active.a_b
+assert(t1.closed and t2.kind == 'save' and t2.data.n == 2)
+complete(t2)
+local t3 = disk.active.a_b
+assert(t3.kind == 'load')
+complete(t3, {n = 2})
+assert(first.value == true and second.value == true and read.value.n == 2)
+
+-- Neighboring completed tokens both settle; absent load data rejects.
+local false_load = fixture.observe(save.load('false_value'))
+complete(disk.active.false_value, false)
+assert(false_load.done and false_load.value == false)
+local x = fixture.observe(save.save('x', {}))
+local y = fixture.observe(save.load('y'))
+disk:finish(disk.active.x)
+disk:finish(disk.active.y)
+pump()
+assert(x.done and x.value and y.done and y.error)
+
+-- Native start errors do not poison a lane.
+disk.fail_start = function(name) if name == 'bad' then return 'start failure' end end
+local failed = fixture.observe(save.save('bad', {}))
+disk.fail_start = nil
+local succeeding = fixture.observe(save.save('bad', {}))
+complete(disk.active.bad)
+assert(failed.done and tostring(failed.error):find('start failure') and succeeding.value)
+local busy = fixture.observe(save.save('retry', {n = 1}))
+local fail_next = fixture.observe(save.save('retry', {n = 2}))
+local after_failure = fixture.observe(save.save('retry', {n = 3}))
+local fail_once = true
+disk.fail_start = function(name)
+    if name == 'retry' and fail_once then fail_once = false; return 'queued start failure' end
+end
+complete(disk.active.retry)
+disk.fail_start = nil
+assert(fail_next.done and fail_next.error and disk.active.retry.data.n == 3)
+complete(disk.active.retry)
+assert(busy.done and after_failure.value)
+
+-- Publish the payload before its header, and keep historical reads unbound.
+local owner = sessions.resume_or_create_session()
+fixture.pump()
+local payload = disk.active.a
+assert(payload and not PDI.data.save_data.sessions.A)
+complete(payload)
+local index = disk.active.power_di
+assert(index and index.data.sessions.A and not PDI.data.save_data.sessions.A)
+complete(index)
+assert(PDI.data.save_data.sessions.A and PDI.data.save_data.sessions_index[1] == 'A')
+local loaded = fixture.observe(sessions.load_session('old'))
+complete(disk.active.old, {info = {session_id = 'old'}, datasources = {Events = {{id = 'past'}}}})
+assert(loaded.done and loaded.value.info.session_id == 'old' and PDI.data.session_data == owner)
+
+-- A late deadline queues one whole-session checkpoint; the exit follows it.
+now = 29.9
+pump()
+assert(not disk.active.a)
+now = 31.1
+pump()
+local checkpoint = disk.active.a
+assert(checkpoint and checkpoint.data.datasources.Events)
+sessions.record_outcome('won')
+sessions.finish_recording('won')
+assert(checkpoint == disk.active.a)
+assert(not checkpoint.data.info.end_time)
+complete(checkpoint)
+assert(disk.active.power_di and not disk.active.power_di.data.sessions.A.end_time)
+local final = disk.active.a
+assert(final and final ~= checkpoint and final.data.info.outcome == 'won' and final.data.info.end_time)
+complete(final)
+-- Index writes may follow the two payload completions in promise order.
+while disk.active.power_di do complete(disk.active.power_di) end
+
+-- A rejected deletion leaves visible history intact.
+local deletion = fixture.observe(sessions.delete_session('A'))
+local delete_token = disk.active.power_di
+assert(PDI.data.save_data.sessions.A)
+complete(delete_token, nil, 'index error')
+assert(deletion.done and deletion.error and PDI.data.save_data.sessions.A)
+
+-- Corrupt index is read-only and never triggers writes, including lookup saves.
+local other_disk = fixture.install_save_system()
+local other = {promise = Promise, utilities = utilities, data = {}, session_manager = sessions}
+local other_save = fixture.load('modules/save_manager.lua')
+local other_boot = fixture.observe(other_save.init(other))
+other_disk:finish(other_disk.started[1], {sessions = 'bad', sessions_index = {}})
+other_save.update(); fixture.pump()
+assert(other_boot.done and other.storage_state == 'read_only' and other.bootstrap_complete)
+local denied = fixture.observe(other_save.save('game_lookup_tables', {}))
+fixture.pump()
+assert(denied.done and denied.error and #other_disk.started == 1)
+
+-- A write queued during bootstrap stays ahead of a later read of its filename.
+local pending_disk = fixture.install_save_system()
+local pending = {promise = Promise, utilities = utilities, data = {}, session_manager = sessions}
+local pending_save = fixture.load('modules/save_manager.lua')
+pending_save.init(pending)
+local submitted = {n = 1}
+local boot_write = fixture.observe(pending_save.save('Alias-File', submitted))
+local boot_read = fixture.observe(pending_save.load('alias_file'))
+submitted.n = 2
+assert(not pending_disk.active.alias_file)
+pending_disk:finish(pending_disk.active.power_di, nil, 'NOT_FOUND')
+pending_save.update(); fixture.pump()
+assert(pending_disk.active.alias_file.kind == 'save' and pending_disk.active.alias_file.data.n == 1)
+pending_disk:finish(pending_disk.active.alias_file)
+pending_save.update(); fixture.pump()
+pending_disk:finish(pending_disk.active.alias_file, {n = 1})
+pending_save.update(); fixture.pump()
+assert(boot_write.value and boot_read.value.n == 1)
+
+local failed_disk = fixture.install_save_system()
+local failed_boot = {promise = Promise, utilities = utilities, data = {}, session_manager = sessions}
+local failed_save = fixture.load('modules/save_manager.lua')
+failed_save.init(failed_boot)
+local waiting = fixture.observe(failed_save.save('game_lookup_tables', {}))
+failed_disk:finish(failed_disk.active.power_di, nil, 'NOT_FOUND: native unknown')
+failed_save.update(); fixture.pump()
+assert(failed_boot.storage_state == 'read_only' and waiting.error and #failed_disk.started == 1)
+
+-- A run that starts during index loading rebases the matching unfinished archive.
+local early_disk = fixture.install_save_system()
+local early = {promise = Promise, utilities = utilities, data = {},
+    datasource_manager = PDI.datasource_manager, dataset_manager = PDI.dataset_manager,
+    report_manager = PDI.report_manager}
+early.session_manager = fixture.load('modules/session_manager.lua')
+early.session_manager.init(early)
+early.save_manager = fixture.load('modules/save_manager.lua')
+early.save_manager.init(early)
+current_id, now = 'resume', 0
+local live = early.session_manager.resume_or_create_session()
+live.datasources.Events[1] = {id = 'new'}
+live.datasets.derived = {{id = 'stale'}}
+early_disk:finish(early_disk.started[1], {sessions = {resume = {session_id = 'resume'}}, sessions_index = {'resume'}})
+early.save_manager.update(); fixture.pump()
+assert(early_disk.active.resume and early_disk.active.resume.kind == 'load')
+early_disk:finish(early_disk.active.resume, {info = {session_id = 'resume'}, datasources = {Events = {{id = 'old'}}}})
+early.save_manager.update(); fixture.pump()
+local resumed_write = early_disk.active.resume
+assert(resumed_write and resumed_write.kind == 'save' and not live.datasets.derived)
+assert(resumed_write.data.datasources.Events[1].id == 'old' and resumed_write.data.datasources.Events[2].id == 'new')
+assert(live.info.resumed and early.data.session_data == live)
+
+-- Distinct run payloads may finish in reverse; index order follows run entry.
+local ordered_disk = fixture.install_save_system()
+local ordered = {promise = Promise, utilities = utilities, data = {},
+    datasource_manager = PDI.datasource_manager, dataset_manager = PDI.dataset_manager,
+    report_manager = PDI.report_manager}
+ordered.session_manager = fixture.load('modules/session_manager.lua')
+ordered.session_manager.init(ordered)
+ordered.save_manager = fixture.load('modules/save_manager.lua')
+ordered.save_manager.init(ordered)
+local late_mission = Promise:new()
+Managers.mechanism.backend_mission_id = function() return current_id == 'first' and 'first' or nil end
+Managers.data_service = {mission_board = {fetch_mission = function() return late_mission end}}
+current_id = 'first'
+ordered.session_manager.resume_or_create_session()
+current_id = 'second'
+ordered.session_manager.resume_or_create_session()
+ordered_disk:finish(ordered_disk.started[1], nil, SaveSystem.NOT_FOUND)
+ordered.save_manager.update(); fixture.pump()
+assert(ordered_disk.active.first and ordered_disk.active.second)
+ordered_disk:finish(ordered_disk.active.second)
+ordered.save_manager.update(); fixture.pump()
+ordered_disk:finish(ordered_disk.active.power_di)
+ordered.save_manager.update(); fixture.pump()
+ordered_disk:finish(ordered_disk.active.first)
+ordered.save_manager.update(); fixture.pump()
+ordered_disk:finish(ordered_disk.active.power_di)
+ordered.save_manager.update(); fixture.pump()
+assert(ordered.data.save_data.sessions_index[1] == 'first')
+assert(ordered.data.save_data.sessions_index[2] == 'second')
+
+-- User edits made during an index mutation survive promotion and the next save.
+ordered.data.save_data.report_templates = {r = {name = 'before'}}
+local history = fixture.observe(ordered.save_manager.update_index(function(draft)
+    draft.sessions.first.note = 'updated'
+end))
+ordered.data.save_data.report_templates.r.name = 'after'
+local reports = fixture.observe(ordered.save_manager.save_user_data())
+ordered_disk:finish(ordered_disk.active.power_di)
+ordered.save_manager.update(); fixture.pump()
+assert(history.done and ordered.data.save_data.report_templates.r.name == 'after')
+assert(ordered_disk.active.power_di.data.report_templates.r.name == 'after')
+ordered_disk:finish(ordered_disk.active.power_di)
+ordered.save_manager.update(); fixture.pump()
+assert(reports.done and reports.value)
+
+local historical = fixture.observe(ordered.session_manager.load_session('first'))
+ordered_disk:finish(ordered_disk.active.first, {info = {session_id = 'first'}, datasources = {}})
+ordered.save_manager.update(); fixture.pump()
+local delete_first = fixture.observe(ordered.session_manager.delete_session('first'))
+ordered_disk:finish(ordered_disk.active.power_di)
+ordered.save_manager.update(); fixture.pump()
+late_mission:resolve({mission = {category = 'auric'}})
+local stale_cache = fixture.observe(ordered.session_manager.save_session(historical.value))
+fixture.pump()
+assert(delete_first.value and stale_cache.done and stale_cache.value == false)
+assert(not ordered_disk.active.first and not ordered_disk.active.power_di)
+assert(not ordered.data.save_data.sessions.first and not ordered.data.save_data.sessions.second.mission_data)
+Managers.mechanism.backend_mission_id = function() end
+
+-- A finalized or mismatched archive is never merged or overwritten.
+local function unusable_archive(info)
+    local native = fixture.install_save_system()
+    local pdi = {promise = Promise, utilities = utilities, data = {},
+        datasource_manager = PDI.datasource_manager, dataset_manager = PDI.dataset_manager,
+        report_manager = PDI.report_manager}
+    pdi.session_manager = fixture.load('modules/session_manager.lua')
+    pdi.session_manager.init(pdi)
+    pdi.save_manager = fixture.load('modules/save_manager.lua')
+    pdi.save_manager.init(pdi)
+    current_id = 'protected'
+    local session = pdi.session_manager.resume_or_create_session()
+    session.datasources.Events[1] = {id = 'live'}
+    native:finish(native.started[1], {sessions = {protected = {session_id = 'protected'}}, sessions_index = {'protected'}})
+    pdi.save_manager.update(); fixture.pump()
+    native:finish(native.active.protected, {info = info, datasources = {Events = {{id = 'archive'}}}})
+    pdi.save_manager.update(); fixture.pump()
+    assert(not native.active.protected and session.datasources.Events[1].id == 'live')
+    assert(not session.info.resumed)
+end
+unusable_archive({session_id = 'protected', end_time = 1})
+unusable_archive({session_id = 'different'})
+
+-- Drive DMF lifecycle entrypoints with real managers and the headless game view boundary.
+local engine = dofile('tests/audit/ui_engine.lua').init(fixture)
+local app_disk = fixture.install_save_system()
+mod.settings.max_cycles = 100
+mod.settings.open_ui_on_end_screen = false
+local function noop() end
+CLASS = setmetatable({}, {__index = function(t, name)
+    local receiver = setmetatable({}, {__index = function() return noop end})
+    t[name] = receiver
+    return receiver
+end})
+function CLASS.GameModeManager:_set_end_conditions_met(outcome) self.outcome = outcome end
+function CLASS.GameModeManager:rpc_game_mode_end_conditions_met(_, outcome_id)
+    self:_set_end_conditions_met(NetworkLookup.game_mode_outcomes[outcome_id])
+end
+NetworkLookup = {game_mode_outcomes = {'won', 'lost'}, material_type_lookup = {'plasteel'}, material_size_lookup = {'small'}}
+package.loaded['scripts/utilities/attack/block'] = {player_blocked_attack = noop}
+package.loaded['scripts/utilities/items'] = {}
+package.loaded['scripts/settings/buff/buff_templates'] = {}
+package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {}
+package.loaded['scripts/settings/equipment/weapon_traits/weapon_trait_templates'] = {}
+package.loaded['scripts/settings/breed/breeds'] = {}
+fixture.install_enums()
+fixture.install_damage_category_registries()
+local mission_promises = {}
+local outcome
+Managers.mechanism = {
+    backend_mission_id = function() return current_id end,
+    end_result = function() return outcome end,
+}
+Managers.data_service = {mission_board = {fetch_mission = function(_, id)
+    local promise = Promise:new()
+    mission_promises[id] = promise
+    return promise
+end}}
+Managers.backend = {interfaces = {master_data = {items_cache = function()
+    return {get_cached = function() return nil end}
+end}}}
+Managers.time = {has_timer = function() return true end, time = function() return now end}
+Managers.player.player = function() return nil end
+local game_mode = {game_mode_name = function() return 'coop' end}
+local function app_pump() mod.update(0); fixture.pump() end
+local function app_complete(name, data, err)
+    local token = assert(app_disk.active[name], name)
+    app_disk:finish(token, data, err)
+    app_pump()
+    return token
+end
+local function indexed(id)
+    return {session_id = id, start_time = 1}
+end
+fixture.load('Power_DI.lua')
+app_complete('power_di', {sessions = {oldA = indexed('oldA'), oldB = indexed('oldB')},
+    sessions_index = {'oldA', 'oldB'}, report_templates = {custom = {name = 'Custom'}}})
+app_complete('oldb', nil, 'archive load failed')
+assert(mod.get_loaded_session_id() == 'local')
+assert(not app_disk.active.power_di, 'unreadable latest archive must not rewrite history')
+
+local function enter(id)
+    current_id = id
+    Managers.state.game_mode = game_mode
+    mod.on_game_state_changed('enter', 'GameplayStateRun')
+    app_pump()
+end
+local function exit()
+    Managers.state.game_mode = nil
+    mod.on_game_state_changed('exit', 'GameplayStateRun')
+    app_pump()
+end
+enter('C')
+app_complete('c', nil, 'payload write failed')
+assert(not app_disk.active.power_di, 'failed mission payload cannot publish a header')
+
+Managers.state.difficulty = {
+    get_initial_challenge = function() return 5 end,
+    get_initial_resistance = function() return 5 end,
+}
+enter('A')
+app_complete('a')
+local first_index = app_complete('power_di')
+assert(table.concat(first_index.data.sessions_index, ',') == 'oldA,oldB,A')
+assert(first_index.data.report_templates.custom.name == 'Custom')
+assert(first_index.data.sessions.A.difficulty == 5 and first_index.data.sessions.A.resistance == 5)
+CLASS.GameModeManager:_set_end_conditions_met('won')
+exit()
+local final_a = app_complete('a')
+app_complete('power_di')
+assert(final_a.data.info.status == 'won' and final_a.data.info.outcome == 'won' and final_a.data.info.end_time)
+local before_score = #app_disk.started
+outcome = 'lost'
+mod.on_game_state_changed('enter', 'StateGameScore')
+mod.on_game_state_changed('enter', 'StateGameScore')
+app_pump()
+assert(engine.opens == 0 and #app_disk.started == before_score)
+
+enter('B')
+app_complete('b')
+app_complete('power_di')
+mission_promises.A:resolve({mission = {category = 'auric'}})
+app_pump()
+local metadata = app_complete('power_di')
+assert(metadata.data.sessions.A.mission_data.category == 'auric' and not metadata.data.sessions.B.mission_data)
+CLASS.GameModeManager:rpc_game_mode_end_conditions_met('server', 2)
+mod.settings.open_ui_on_end_screen = true
+mod.on_setting_changed('open_ui_on_end_screen')
+mod.on_game_state_changed('enter', 'StateGameScore')
+app_pump()
+local final_b = app_complete('b')
+app_complete('power_di')
+assert(final_b.data.info.outcome == 'lost' and final_b.data.info.end_time and engine.opens == 1)
+engine.instance = {}
+mod.on_game_state_changed('enter', 'StateGameScore')
+mod.on_game_state_changed('exit', 'GameplayStateRun')
+app_pump()
+assert(engine.opens == 1 and engine.closes == 0 and not app_disk.active.b)
+for _, token in ipairs(app_disk.started) do assert(not token.filename:find('^auto_save_')) end

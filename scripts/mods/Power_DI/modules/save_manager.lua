@@ -1,287 +1,240 @@
 local mod = get_mod("Power_DI")
-local DMF = get_mod("DMF")
 local PDI
 local auto_save_setting = mod:get("auto_save")
 local auto_save_interval = mod:get("auto_save_interval")
-local save_manager = {}
-save_manager.queue = {}
+local save_manager = {queue = {}}
+local lanes = {}
+local index_queue = {}
+local index_busy = false
+local checkpoint_owner, checkpoint_deadline, checkpoint_pending
 
-local auto_save_data = {}
-
---Function to set auto save--
-save_manager.set_auto_save = function(value)
-    auto_save_setting = value
-end
-
---Function to set auto save interval--
-save_manager.set_auto_save_interval = function(value)
-    auto_save_interval = value
-end
-
---Function that returns the currently loaded session id--
-local function get_loaded_session_id()
-    local session_id = PDI.data.session_data and PDI.data.session_data.info.session_id
-    return session_id
-end
-
---Table for filenames--
 save_manager.filenames = {
-    ["save_data"] = "power_di",
-    ["session_data"] = get_loaded_session_id,
-    ["lookup_data"] = "lookup_tables_"..mod.version.."_v"..APPLICATION_SETTINGS.game_version,
-    ["game_lookup_tables"] = "game_lookup_tables_v"..APPLICATION_SETTINGS.game_version
+    save_data = "power_di",
+    lookup_data = "lookup_tables_"..mod.version.."_v"..APPLICATION_SETTINGS.game_version,
+    game_lookup_tables = "game_lookup_tables_v"..APPLICATION_SETTINGS.game_version
 }
 
---Function to clean a string to comply with the stingray save functions--
-local function clean_string(input_string)
-    local output_string = input_string:lower():gsub("[%p%c%s]","_")
-    return output_string
+save_manager.set_auto_save = function(value) auto_save_setting = value end
+save_manager.set_auto_save_interval = function(value) auto_save_interval = value end
+
+local function filename_for(name)
+    local filename = save_manager.filenames[name] or name
+    if type(filename) == "function" then filename = filename() end
+    return filename:lower():gsub("[%p%c%s]", "_")
 end
 
---Function that handles the save queue--
+local function start_native(request)
+    if request.kind == "load" then
+        return pcall(SaveSystem.auto_load, request.filename)
+    end
+    if PDI.storage_state ~= "ready" then
+        return false, "Persistence is unavailable"
+    end
+    return pcall(SaveSystem.auto_save, request.filename, request.data)
+end
+
+local function start_lane(filename)
+    local lane = lanes[filename]
+    while lane and not lane.active and #lane > 0 do
+        local request = lane[1]
+        if request.kind == "save" and PDI.storage_state == "pending" then return end
+        local ok, token, native_error = start_native(request)
+        if ok and token then
+            request.token = token
+            lane.active = request
+            save_manager.queue[#save_manager.queue + 1] = request
+        else
+            table.remove(lane, 1)
+            request.promise:reject(ok and (native_error or "SaveSystem returned no token") or token)
+        end
+    end
+    if lane and #lane == 0 then lanes[filename] = nil end
+end
+
+local function set_storage_state(state)
+    PDI.storage_state = state
+    for filename in pairs(lanes) do start_lane(filename) end
+end
+
+local function submit(filename, kind, data)
+    local request = {filename = filename, kind = kind, data = data, promise = PDI.promise:new()}
+    local lane = lanes[filename]
+    if not lane then lane = {}; lanes[filename] = lane end
+    lane[#lane + 1] = request
+    start_lane(filename)
+    return request.promise
+end
+
+save_manager.save = function(name, data)
+    if PDI.storage_state == "read_only" then
+        return PDI.promise.rejected("Persistence is unavailable")
+    end
+    return submit(filename_for(name), "save", PDI.utilities.safe_clone(data))
+end
+save_manager.load = function(name) return submit(filename_for(name), "load") end
+
 local function handle_queue()
-    for k,v in ipairs(save_manager.queue) do
-        local save_progress = SaveSystem.progress(v.token)
-        if save_progress and save_progress.done then
-            if save_progress.error then
-                v.promise:reject(save_progress.error)
-            elseif save_progress.data then
-                v.promise:resolve(save_progress.data)
+    local i = 1
+    while i <= #save_manager.queue do
+        local request = save_manager.queue[i]
+        local progress = SaveSystem.progress(request.token)
+        if progress and progress.done then
+            table.remove(save_manager.queue, i)
+            local lane = lanes[request.filename]
+            lane.active = nil
+            table.remove(lane, 1)
+            SaveSystem.close(request.token)
+            if progress.error then
+                request.promise:reject(progress.error)
+            elseif request.kind == "load" and progress.data == nil then
+                request.promise:reject("SaveSystem completed load without data")
+            elseif request.kind == "load" then
+                request.promise:resolve(progress.data)
             else
-                v.promise:resolve(true)
+                request.promise:resolve(true)
             end
-            SaveSystem.close(v.token)
-            table.remove(save_manager.queue,k)
+            start_lane(request.filename)
+        else
+            i = i + 1
         end
     end
 end
 
---Function to save a table to disk, returns a promise--
-save_manager.save = function(file_or_table_name, table_data)
-    local filename
-    if save_manager.filenames[file_or_table_name] then
-        if type(save_manager.filenames[file_or_table_name]) == "function" then
-            filename = save_manager.filenames[file_or_table_name]()
-        else
-            filename = save_manager.filenames[file_or_table_name]
-        end
-    else
-        filename = file_or_table_name
+local function pump_index()
+    if index_busy or #index_queue == 0 then return end
+    index_busy = true
+    local operation = index_queue[1]
+    local draft = {}
+    for key, value in pairs(PDI.data.save_data) do draft[key] = value end
+    if operation.mutate then
+        draft.sessions = PDI.utilities.safe_clone(draft.sessions)
+        draft.sessions_index = PDI.utilities.safe_clone(draft.sessions_index)
     end
+    local ok, err = pcall(function() if operation.mutate then operation.mutate(draft) end end)
+    local function finish(success, result)
+        table.remove(index_queue, 1)
+        index_busy = false
+        if success then
+            if operation.mutate then
+                PDI.data.save_data.sessions = draft.sessions
+                PDI.data.save_data.sessions_index = draft.sessions_index
+            end
+            operation.promise:resolve(result)
+        else
+            operation.promise:reject(result)
+        end
+        pump_index()
+    end
+    if not ok then finish(false, err); return end
+    save_manager.save("save_data", draft):next(function(value) finish(true, value) end,
+        function(reason) finish(false, reason) end)
+end
+
+save_manager.update_index = function(mutate_history)
     local promise = PDI.promise:new()
-    local temp_table = {}
-    temp_table.token = SaveSystem.auto_save(clean_string(filename), table_data)
-    temp_table.promise = promise
-    table.insert(save_manager.queue, temp_table)
+    if PDI.storage_state ~= "ready" then
+        promise:reject("Persistence is unavailable")
+    else
+        index_queue[#index_queue + 1] = {mutate = mutate_history, promise = promise}
+        pump_index()
+    end
     return promise
 end
+save_manager.save_user_data = function() return save_manager.update_index() end
 
-save_manager.save_user_data = function()
-    return save_manager.save("save_data", PDI.data.save_data)
+local function valid_index(data)
+    if type(data) ~= "table" or type(data.sessions) ~= "table"
+        or type(data.sessions_index) ~= "table"
+        or (data.report_templates ~= nil and type(data.report_templates) ~= "table") then
+        return false
+    end
+    local count, seen = 0, {}
+    for key, id in pairs(data.sessions_index) do
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0
+            or type(id) ~= "string" or id == "" or seen[id] then return false end
+        local header = data.sessions[id]
+        if type(header) ~= "table" or header.session_id ~= id then return false end
+        seen[id] = true
+        count = count + 1
+    end
+    if count ~= #data.sessions_index then return false end
+    for i = 1, count do if data.sessions_index[i] == nil then return false end end
+    return true
 end
 
-save_manager.save_session_data = function()
-    return save_manager.save("session_data", PDI.data.session_data)
-end
-
---Function to load a file from disk, returns a promise--
-save_manager.load = function(file_or_table_name)
-    local filename
-    if save_manager.filenames[file_or_table_name] then
-        if type(save_manager.filenames[file_or_table_name]) == "function" then
-            filename = save_manager.filenames[file_or_table_name]()
-        else
-            filename = save_manager.filenames[file_or_table_name]
-        end
-    else
-            filename = file_or_table_name
-    end
-    local promise = PDI.promise:new()
-    local temp_table = {}
-    temp_table.token = SaveSystem.auto_load(clean_string(filename))
-    temp_table.promise = promise
-    table.insert(save_manager.queue, temp_table)
-    return promise
-end
-
---Function to save multiple tables at the same time, still needs promise implementation--
-save_manager.save_multiple = function(input_table)
-    for table_key, table_value in pairs(input_table) do
-        save_manager.save(table_key, table_value)
-    end
-end
---Coroutine function for auto saving--
-local function auto_save_coroutine()
-    local auto_save_coroutine
-    
-    local function iterative_save()
-        local data_sources = PDI.data.session_data.datasources
-        for data_source_name, data_source_table in pairs(data_sources) do
-            --save_manager.save("auto_save_"..data_source_name, table.clone(data_source_table))
-            save_manager.save("auto_save_"..data_source_name, data_source_table)
-            :next(
-                function()
-                    coroutine.resume(auto_save_coroutine) 
-                end
-            )
-            coroutine:yield()
-        end
-    end
-
-    auto_save_coroutine = coroutine.create(iterative_save)
-    coroutine.resume(auto_save_coroutine)
-    return auto_save_coroutine
-end
-
-local saved_this_cycle = false
-
---Function that auto saves every interval while in a mission--
-local function auto_save()
-    if not auto_save_setting then
-        return
-    end
-
-    if not PDI.utilities.in_game() then
-        return
-    end
-
-    local gameplay_time = mod.utilities.get_gameplay_time()
-
-    if gameplay_time == 0 then
-        return
-    end
-
-    local modulus = gameplay_time % (auto_save_interval+1)
-    if modulus > auto_save_interval and not saved_this_cycle then
-        auto_save_coroutine()
-        saved_this_cycle = true
-        --mod:notify("Auto save successful")
-    elseif modulus < auto_save_interval then
-        saved_this_cycle = false
-    end
-end
-
---Function to clear the auto save data on disk--
-save_manager.clear_auto_save_cache = function ()
-    auto_save_data = nil
-    local data_sources = PDI.datasource_manager.registered_datasources
-    for data_source_name, _ in pairs(data_sources) do
-        save_manager.save("auto_save_"..data_source_name, {})
-    end
-end
-
---Function to load the auto save data from disk, async, returns a promise--
-local function load_auto_save ()
-    PDI.debug("load_auto_save", "start")
-    local data_sources = PDI.datasource_manager.registered_datasources
-    local promise_array = {}
-    for data_source_name, _ in pairs(data_sources) do
-        promise_array[#promise_array+1] = save_manager.load("auto_save_"..data_source_name)
-        :next(
-            function(data)
-                PDI.debug("load_auto_save", data_source_name)
-                auto_save_data[data_source_name] = data
-            end
-        )
-    end
-    return PDI.promise.all(unpack(promise_array))
-end
-
---Function to get the local auto save data variable--
-save_manager.get_loaded_auto_save_data = function()
-    if not auto_save_data or not next(auto_save_data) then
-        return
-    end
-    local has_data
-    for k,v in pairs(auto_save_data) do
-        if next(v) then
-            has_data = true
-        end
-    end
-    if has_data then
-        return auto_save_data
-    end
-end
-
---Initialize module, loads the save data, and latest session data--
 save_manager.init = function(input_table)
     PDI = input_table
-
-    local promise = PDI.promise:new()
-    local sessions_index
-    local sessions
-    local session_id
-    save_manager.load("save_data")
-    :next(
-        function(data)
-            PDI.data.save_data = data
-        end,
-        function(err)
-            PDI.data.save_data = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\save_data_template]])
-            return save_manager.save("save_data", PDI.data.save_data)
-        end
-    )
-    :next(
-        function()
-            sessions_index = PDI.data.save_data.sessions_index
-            session_id = sessions_index[#sessions_index]
-            if session_id then
-                return save_manager.load(session_id)
-            else
-                return PDI.session_manager.new()
+    PDI.storage_state = "pending"
+    PDI.bootstrap_complete = false
+    PDI.data.save_data = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\save_data_template]])
+    local completion = PDI.promise:new()
+    save_manager.bootstrap = completion
+    local function finish()
+        PDI.bootstrap_complete = true
+        completion:resolve(PDI.storage_state)
+    end
+    local function load_archive()
+        if PDI.session_manager.get_recording_or_recent() then finish(); return end
+        local index = PDI.data.save_data.sessions_index
+        local id = index[#index]
+        if not id then finish(); return end
+        PDI.session_manager.load_session(id):next(function(archive)
+            if not PDI.session_manager.get_recording_or_recent() then
+                PDI.data.session_data = archive
             end
+            finish()
+        end, function(err)
+            mod:error("Power DI could not load session %s: %s", tostring(id), tostring(err))
+            finish()
+        end)
+    end
+    save_manager.load("save_data"):next(function(data)
+        if not valid_index(data) then
+            set_storage_state("read_only")
+            mod:error("Power DI save index is malformed; persistence is disabled")
+            finish()
+            return
         end
-    )
-    :next(
-        function(data)
-            PDI.data.session_data = data
-            PDI.session_manager.prepare_session(data)
-        end,
-        function(err)
-            PDI.data.session_data = PDI.session_manager.new()
-            sessions = PDI.data.save_data.sessions
-            table.remove(sessions_index,#sessions_index)
-            sessions[session_id] = nil
-            session_id = nil
-            return save_manager.save("save_data", PDI.data.save_data)
+        PDI.data.save_data = data
+        set_storage_state("ready")
+        load_archive()
+    end, function(err)
+        if err == "NOT_FOUND" or (SaveSystem.NOT_FOUND ~= nil and err == SaveSystem.NOT_FOUND) then
+            set_storage_state("ready")
+            finish()
+        else
+            set_storage_state("read_only")
+            mod:error("Power DI could not load save index; persistence is disabled: %s", tostring(err))
+            finish()
         end
-    )
-    :next(
-        function()
-            if session_id then
-                return load_auto_save()
-            end
-        end,
-        function(err)
-            print("------")
-            DMF:dump(err)
-            print("------")
-        end
-    )
-    :next(
-        function()
-            promise:resolve()
-        end,
-        function(err)
-            print("------")
-            DMF:dump(err)
-            print("------")
-            promise:resolve()
-        end
-    )
-    return promise
+    end)
+    return completion
 end
 
---Update function--
-save_manager.update = function()
-    handle_queue()
-    auto_save()
+save_manager.start_checkpoints = function(session)
+    checkpoint_owner = session
+    checkpoint_pending = false
+    local now = mod.utilities.get_gameplay_time()
+    checkpoint_deadline = now + (auto_save_interval or 0)
 end
-
---Function to register additional filenames to be uses to save files--
-save_manager.register_filename = function(table_name, file_name)
-    save_manager.filenames[table_name] = file_name
+save_manager.stop_checkpoints = function(session)
+    if checkpoint_owner == session then checkpoint_owner = nil; checkpoint_deadline = nil end
 end
-
+local function auto_save()
+    if not checkpoint_owner or not auto_save_setting or not PDI.bootstrap_complete or PDI.storage_state ~= "ready" then return end
+    local now = mod.utilities.get_gameplay_time()
+    if not checkpoint_deadline then checkpoint_deadline = now + auto_save_interval end
+    if now < checkpoint_deadline or checkpoint_pending then return end
+    local owner = checkpoint_owner
+    checkpoint_deadline = now + math.max(auto_save_interval or 0, 1)
+    checkpoint_pending = true
+    PDI.session_manager.save_all_data(owner):next(function()
+        if checkpoint_owner == owner then checkpoint_pending = false end
+    end, function(err)
+        if checkpoint_owner == owner then checkpoint_pending = false end
+        mod:error("Power DI checkpoint failed: %s", tostring(err))
+    end)
+end
+save_manager.update = function() handle_queue(); auto_save() end
+save_manager.register_filename = function(name, filename) save_manager.filenames[name] = filename end
 return save_manager
-

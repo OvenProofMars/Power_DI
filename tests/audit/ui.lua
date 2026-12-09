@@ -1,0 +1,336 @@
+local fixture = dofile('tests/audit/fixture.lua')
+local engine = dofile('tests/audit/ui_engine.lua').init(fixture)
+fixture.parse('modules/ui_manager.lua', 'views/pdi_main_view.lua', 'modules/save_manager.lua',
+    'modules/session_manager.lua', 'modules/dataset_manager.lua', 'modules/report_manager.lua')
+local mod, Promise = fixture.mod, fixture.Promise
+local disk = fixture.install_save_system()
+mod.settings.date_format = '%Y-%m-%d'
+package.loaded['scripts/utilities/items'] = {trait_description = function() return 'perk' end, display_name = function() return 'trait' end}
+mod.settings.max_cycles = 100
+mod.utilities = {get_gameplay_time = function() return 0 end}
+Managers.connection = {session_id = function() return 'local' end}
+Managers.state = {}
+Managers.mechanism = {backend_mission_id = function() end}
+Managers.player = {local_player = function() end}
+fixture.install_capture_receivers()
+local utilities = fixture.load('modules/utilities.lua')
+local coroutines = fixture.load('modules/coroutine_manager.lua')
+local datasets = fixture.load('modules/dataset_manager.lua')
+local reports = fixture.load('modules/report_manager.lua')
+local sessions = fixture.load('modules/session_manager.lua')
+local save = fixture.load('modules/save_manager.lua')
+local manager = fixture.load('modules/ui_manager.lua')
+local pdi = {promise = Promise, utilities = utilities, coroutine_manager = coroutines, dataset_manager = datasets,
+    report_manager = reports, session_manager = sessions, save_manager = save, ui_manager = manager,
+    datasource_manager = fixture.load('modules/datasource_manager.lua'),
+    lookup_manager = fixture.load('modules/lookup_manager.lua'), debug = function() end, data = {}}
+fixture.load('modules/api_manager.lua').init(pdi)
+utilities.init(pdi); coroutines.init(pdi); pdi.datasource_manager.init(pdi)
+mod.datasources.register_datasource({name = 'Events'})
+datasets.init(pdi); reports.init(pdi); sessions.init(pdi)
+local gates = {}
+datasets.register_dataset({name = 'events', required_datasources = {'Events'},
+    legend = {group = 'player', amount = 'number', kind = 'string'}, dataset_function = function(data)
+        local gate = Promise:new()
+        gates[data.session_id] = gate
+        return gate:next(function() return data:append_dataset('Events') end):next(function() data:complete_dataset() end)
+    end})
+local report = {id = 'r', name = 'Report', dataset_name = 'events',
+    columns = {'group'}, rows = {'kind'}, filters = {'damage > 0', 'player ~ nil'},
+    filter_function_string = 'return select(1, ...).amount > 0',
+    values = {{type = 'sum', label = 'Amount', field_name = 'amount', format = 'number', visible = true}}}
+local function pump()
+    for _ = 1, 15 do save.update(); coroutines.update(); fixture.pump() end
+end
+local function finish(token, data, err)
+    disk:finish(token, data, err)
+    pump()
+end
+save.init(pdi)
+manager.init(pdi)
+manager.open_view()
+assert(engine.renderer_count == 0, 'pending bootstrap must not create renderers')
+finish(disk.active.power_di, nil, SaveSystem.NOT_FOUND)
+local function session(id)
+    return {info = {session_id = id}, datasources = {
+        Events = {{group = 'same-profile-id', kind = 'row', amount = 1}},
+        PlayerProfiles = {unit = {character_id = 'same-profile-id', name = 'Profile ' .. id,
+            archetype = {archetype_icon_large = 'icon'}}},
+    }}
+end
+local function header(id)
+    return {session_id = id, mission = {texture_big = '', mission_name = 'mission'}, difficulty = 1}
+end
+pdi.data.session_data = session('local')
+pdi.data.save_data.sessions = {A = header('A'), B = header('B')}
+local start = os.time({year = 2025, month = 12, day = 10, hour = 11, min = 30, sec = 47})
+local first_header, recent_header = pdi.data.save_data.sessions.A, pdi.data.save_data.sessions.B
+first_header.difficulty = 6 -- More tiers than the card has bars must not change its text pass.
+first_header.start_time, first_header.end_time = start, start + 25 * 3600 + 62
+first_header.outcome, first_header.resumed = 'won', true
+first_header.mission_data = {category = 'common', challenge = 5, resistance = 4}
+recent_header.difficulty, recent_header.resistance = 5, 5
+recent_header.start_time, recent_header.end_time = start, start - 1
+pdi.data.save_data.sessions_index = {'A', 'B'}
+pdi.data.save_data.report_templates = {r = report}
+manager.open_view()
+assert(engine.opens == 1)
+local View = fixture.load('views/pdi_main_view.lua')
+local view = View:new({}, pdi)
+engine.instance = view
+manager.open_view()
+assert(engine.opens == 1 and engine.closes == 0)
+view:on_enter()
+assert(engine.widget('main_window'), 'history load must install the shell first')
+view:update(0, 0)
+assert(disk.active.b and disk.active.b.kind == 'load', 'most recent session loads first')
+engine.click('sessions_tab')
+local function card_text(id)
+    local card = assert(engine.draw(view)[id], id)
+    for _, pass in ipairs(card.passes) do
+        if pass.content_id == 'session_info' and pass.pass_type == 'text' then
+            return card.content.session_info.text
+        end
+    end
+    error('session details did not render as text for ' .. id)
+end
+local first_text = card_text('A')
+assert(first_text:find('mloc_session_categorymloc_session_standard', 1, true))
+assert(first_text:find('mloc_session_date2025-12-10', 1, true))
+assert(first_text:find('mloc_session_start_time' .. os.date('%X', start), 1, true))
+assert(first_text:find('mloc_session_duration25:01:02', 1, true))
+assert(first_text:find('mloc_session_outcomemloc_session_won', 1, true))
+assert(first_text:find('mloc_session_resumedmloc_true', 1, true))
+local recent_text = card_text('B')
+assert(recent_text:find('mloc_session_categorymloc_session_auric', 1, true))
+assert(recent_text:find('mloc_session_durationmloc_n_a', 1, true))
+assert(recent_text:find('mloc_session_outcomemloc_n_a', 1, true))
+
+save.update_index(function(draft)
+    draft.sessions.B.end_time = start + 61
+    draft.sessions.B.outcome = 'lost'
+    draft.sessions.B.mission_data = {category = 'maelstrom'}
+end)
+finish(disk.active.power_di)
+view:update(0, 0)
+local refreshed_text = card_text('B')
+assert(refreshed_text:find('loc_mission_board_maelstrom_header', 1, true))
+assert(refreshed_text:find('mloc_session_duration00:01:01', 1, true))
+assert(refreshed_text:find('mloc_session_outcomemloc_session_lost', 1, true))
+manager.set_date_format('%m/%d/%Y')
+view:update(0, 0)
+assert(card_text('B'):find('mloc_session_date12/10/2025', 1, true))
+engine.select('workspace_inner', 2)
+view:update(0, 0)
+assert(disk.active.a and disk.active.a.kind == 'load', 'selecting an older session loads it')
+finish(disk.active.a, session('A'))
+view:update(0, 0)
+pump()
+assert(gates.A, 'selected session must start its report')
+finish(disk.active.b, session('B'))
+assert(not gates.B, 'stale B completion must not start a report')
+gates.A:resolve(true)
+pump()
+assert(disk.active.a and disk.active.a.kind == 'save',
+    'cache save missing: ' .. tostring(engine.draw(view).error_message.content.text))
+finish(disk.active.a, nil, 'cache save failed')
+local pivot = engine.draw(view)
+assert(pivot.columns_frame, 'cache save failure must not discard the pivot')
+assert(pivot['Profile A'] and not pivot['Profile local'], 'player header must use the displayed archive')
+
+engine.click('report_edit')
+view:update(0, 0)
+local filter = assert(engine.widget('data_filter_input')).content.input_text
+assert(filter:find('damage > 0', 1, true) and filter:find('player ~ nil', 1, true))
+engine.widget('name_input').content.input_text = 'Renamed'
+view:update(0, 0)
+engine.logic('save_button')
+engine.click('save_button')
+view:update(0, 0)
+local saved = pdi.data.save_data.report_templates.r
+assert(saved.name == 'Renamed' and saved.filters[1] == 'damage > 0' and saved.filters[2] == 'player ~ nil')
+assert(saved.filter_function_string == report.filter_function_string)
+finish(disk.active.power_di)
+view:update(0, 0)
+engine.click('report_edit')
+view:update(0, 0)
+engine.widget('data_filter_input').content.input_text = 'amount > 0'
+view:update(0, 0)
+engine.logic('save_button')
+engine.click('save_button')
+view:update(0, 0)
+saved = pdi.data.save_data.report_templates.r
+assert(saved.filters[1] == 'amount > 0' and #saved.filters == 1 and not saved.filter_function_string)
+finish(disk.active.power_di)
+
+engine.click('sessions_tab')
+engine.select('workspace_inner', 1)
+view:update(0, 0)
+local old_load = assert(disk.active.b)
+view:on_exit()
+engine.instance = nil
+assert(engine.renderer_count == 0)
+local reopened = View:new({}, pdi)
+engine.instance = reopened
+reopened:on_enter()
+reopened:update(0, 0)
+finish(old_load, session('B'))
+assert(not engine.draw(reopened).columns_frame and disk.active.b and disk.active.b.kind == 'load')
+finish(disk.active.b, nil, 'unreadable archive')
+local failed_view = engine.draw(reopened)
+assert(failed_view.main_window and failed_view.sessions_tab and not failed_view.columns_frame)
+assert(failed_view.error_message.content.text:find('unreadable archive', 1, true))
+
+engine.click('sessions_tab')
+engine.select('workspace_inner', 2)
+reopened:update(0, 0)
+if disk.active.a.kind == 'save' then finish(disk.active.a) end
+assert(disk.active.a.kind == 'load', 'a historical load must wait for the pending editor cache write')
+finish(disk.active.a, session('A'))
+reopened:update(0, 0)
+pump()
+gates.A:reject('report rejected')
+pump()
+local failed_report = engine.draw(reopened)
+assert(not failed_report.columns_frame and failed_report.error_message.content.text:find('report rejected', 1, true))
+local rejected_gate = gates.A
+engine.click('r')
+reopened:update(0, 0)
+pump()
+assert(gates.A ~= rejected_gate, 'same report must be retryable')
+
+engine.click('sessions_tab')
+save.update_index(function(draft)
+    draft.sessions.C = header('C')
+    draft.sessions_index[#draft.sessions_index + 1] = 'C'
+end)
+finish(disk.active.power_di)
+reopened:update(0, 0)
+assert(engine.widget('A').content.hotspot.is_selected)
+
+local function session_frame(hovered_id, pressed, held, dt, outside)
+    engine.input.hotkey_item_discard_pressed = pressed
+    engine.input.hotkey_item_discard = held
+    local grid = engine.grid('workspace_inner')
+    for _, widget in ipairs(grid._widgets) do
+        local hovered = widget.name == hovered_id
+        local hotspot = widget.content.hotspot
+        hotspot.is_hover, hotspot.cursor_hover = hovered, hovered
+    end
+    local viewport = grid._scenegraph.workspace_inner
+    local origin, size = viewport.world_position, viewport.size
+    engine.input.cursor = {origin[1] + (outside and size[1] + 1 or size[1] / 2), origin[2] + size[2] / 2}
+    reopened:update(dt, 0)
+    return engine.draw(reopened)
+end
+
+local function release_discard()
+    engine.input.hotkey_item_discard_pressed = false
+    engine.input.hotkey_item_discard = false
+    reopened:update(0, 0)
+end
+
+local function assert_history_unchanged()
+    local history = pdi.data.save_data
+    assert(table.concat(history.sessions_index, ',') == 'A,B,C')
+    assert(history.sessions.A and history.sessions.B and history.sessions.C)
+end
+
+local function assert_idle_discard(message)
+    assert(not disk.active.power_di, message)
+    assert_history_unchanged()
+    for _, id in ipairs({'A', 'B', 'C'}) do
+        local widget = engine.widget(id)
+        assert(not widget.style.timer_background.visible and not widget.content.deleting_active, message)
+    end
+end
+
+session_frame(nil, true, true, 0)
+session_frame('C', false, true, 2)
+release_discard()
+assert_idle_discard('pressing outside a card must not arm a later hover')
+
+local c_card = engine.widget('C')
+local c_timer = c_card.style.timer_background
+session_frame('C', true, true, 0)
+assert(c_timer.visible)
+session_frame('B', false, true, 2)
+assert(not c_timer.visible, 'switching cards must cancel the original timer')
+session_frame('B', false, true, 2)
+release_discard()
+assert_idle_discard('switching cards must not discard either card')
+
+session_frame('C', true, true, 0)
+assert(c_timer.visible)
+session_frame('C', false, false, 0.5)
+assert(not c_timer.visible, 'release must hide the timer')
+session_frame('C', false, true, 2)
+release_discard()
+assert_idle_discard('release must require a fresh press')
+
+session_frame('C', true, true, 0)
+assert(c_timer.visible)
+engine.hidden_widget = 'C'
+assert(not session_frame('C', false, true, 2).C and not c_timer.visible, 'an offscreen card must cancel')
+engine.hidden_widget = nil
+session_frame('C', false, true, 2)
+release_discard()
+assert_idle_discard('scrolling offscreen must require a fresh press')
+
+session_frame('C', true, true, 0, true)
+assert(not c_timer.visible, 'a clipped hotspot must not arm outside the viewport')
+session_frame('C', false, true, 2, true)
+release_discard()
+assert_idle_discard('a clipped hotspot must not discard outside the viewport')
+
+session_frame('C', true, true, 0)
+assert(c_timer.visible)
+session_frame('C', false, true, 2, true)
+release_discard()
+assert_idle_discard('leaving the viewport must cancel even with stale card hover')
+
+session_frame('C', true, true, 0)
+assert(c_timer.visible and c_card.content.deleting_active)
+assert(c_timer.size_addition[1] == c_timer.default_size_addition[1])
+assert(not engine.widget('A').style.timer_background.visible and not engine.widget('B').style.timer_background.visible)
+session_frame('C', false, true, 0.5)
+assert(c_timer.visible and c_timer.size_addition[1] == c_timer.default_size_addition[1] * 0.5)
+assert(not disk.active.power_di)
+session_frame('C', false, true, 0.5)
+assert(not c_timer.visible and not c_card.content.deleting_active)
+release_discard()
+local delete_c = assert(disk.active.power_di, 'holding over an unselected card must discard it')
+assert_history_unchanged()
+assert(not disk.active.a and not disk.active.b and not disk.active.c, 'discard must not load a card')
+finish(delete_c)
+local remaining = session_frame('B', false, true, 2)
+release_discard()
+assert(table.concat(pdi.data.save_data.sessions_index, ',') == 'A,B')
+assert(not pdi.data.save_data.sessions.C and pdi.data.save_data.sessions.A and pdi.data.save_data.sessions.B)
+assert(not remaining.C and remaining.A and remaining.B, 'only the hovered card should disappear')
+assert(engine.widget('A').content.hotspot.is_selected, 'discard must not change the selection')
+assert(not disk.active.a and not disk.active.b and not disk.active.c, 'discard must leave archives alone')
+assert(not disk.active.power_di and not remaining.B.style.timer_background.visible, 'held discard must not repeat')
+
+local function discard(id)
+    session_frame(id, true, true, 0)
+    session_frame(id, false, true, 2)
+    release_discard()
+end
+discard('A')
+assert(disk.active.power_di and pdi.data.save_data.sessions.A, 'deletion must not change history before save')
+finish(disk.active.power_di, nil, 'index failed')
+assert(pdi.data.save_data.sessions.A and engine.draw(reopened).A, 'failed deletion keeps the selected card')
+discard('A')
+finish(disk.active.power_di)
+assert(not pdi.data.save_data.sessions.A and pdi.data.save_data.sessions.B)
+reopened:update(0, 0)
+assert(disk.active.b and disk.active.b.kind == 'load', 'deleting the selected card must load its replacement')
+finish(disk.active.b, session('B'))
+engine.click('sessions_tab')
+discard('B')
+finish(disk.active.power_di)
+reopened:update(0, 0)
+assert(#pdi.data.save_data.sessions_index == 0 and not disk.active.a and not disk.active.b)
+assert(not engine.draw(reopened).columns_frame)
+reopened:on_exit()

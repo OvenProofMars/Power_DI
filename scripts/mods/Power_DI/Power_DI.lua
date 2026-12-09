@@ -48,7 +48,7 @@ local setting_functions = {
     auto_save =  PDI.save_manager.set_auto_save,
     auto_save_interval =  PDI.save_manager.set_auto_save_interval,
     date_format = PDI.ui_manager.set_date_format,
-    open_ui_on_end_screen = PDI.open_ui_on_end_screen
+    open_ui_on_end_screen = PDI.set_open_ui_on_end_screen
 }
 
 --Create main data table--
@@ -56,21 +56,23 @@ PDI.data = {}
 
 --Initialize components--
 PDI.utilities.init(PDI)
-PDI.save_manager.init(PDI)
-:next(
-    function()
-        mod:notify(mod:localize("mloc_notification_save_files_loaded"))
-        PDI.save_files_loaded = true        
-    end
-)
+PDI.storage_state = "pending"
+PDI.bootstrap_complete = false
 PDI.api_manager.init(PDI)
 PDI.coroutine_manager.init(PDI)
 PDI.datasource_manager.init(PDI)
 PDI.dataset_manager.init(PDI)
 PDI.report_manager.init(PDI)
-PDI.lookup_manager.init(PDI)
 PDI.session_manager.init(PDI)
 PDI.ui_manager.init(PDI)
+PDI.data.session_data = {info = {session_id = "local"}, datasources = {}}
+PDI.session_manager.prepare_session(PDI.data.session_data)
+PDI.save_manager.init(PDI):next(function(state)
+    if state == "ready" then
+        mod:notify(mod:localize("mloc_notification_save_files_loaded"))
+    end
+end)
+PDI.lookup_manager.init(PDI)
 
 mod.get_loaded_session_id = PDI.session_manager.get_loaded_session_id
 
@@ -90,48 +92,37 @@ function mod.on_setting_changed(setting_id)
 end
 
 local previous_state_name
-local previous_status
 
---Triggers for initializing and finalizing a session--
+-- Triggers for initializing and finalizing a session.
 function mod.on_game_state_changed(status, state_name)
-    if previous_state_name == "StateTitle" and state_name == "StateMainMenu" then
-        PDI.lookup_manager.add_master_item_lookup_table()
-    end
     if state_name == "GameplayStateRun" and status == "enter" and PDI.utilities.in_game() then
         PDI.session_manager.resume_or_create_session()
         PDI.datasource_manager.activate_hooks()
         mod:enable_all_hooks()
-    elseif state_name == "GameplayStateRun" and status == "exit" and PDI.utilities.in_game() then
-        mod:disable_all_hooks()
-        PDI.session_manager.save_all_data()
-        PDI.save_manager.clear_auto_save_cache()
+    elseif state_name == "GameplayStateRun" and status == "exit" then
+        local owner = PDI.session_manager.get_recording_or_recent()
+        if owner and PDI.session_manager.is_recording(owner) then
+            mod:disable_all_hooks()
+            PDI.session_manager.finish_recording(owner.info.outcome or "ended")
+        end
     elseif state_name == "StateGameScore" and status == "enter" then
-        if previous_state_name ~= "GameplayStateRun" and previous_status ~= "exit" then
-            PDI.session_manager.resume_or_create_session()
-            PDI.session_manager.save_all_data()
-            PDI.save_manager.clear_auto_save_cache()
-        end
-        local end_time = os.time()
-        PDI.session_manager.update_current_session_info({["end_time"] = end_time})
-        PDI.session_manager.save_all_data()
-        PDI.save_manager.clear_auto_save_cache()
-
+        local owner = PDI.session_manager.get_recording_or_recent()
+        if PDI.session_manager.is_recording(owner) then mod:disable_all_hooks() end
+        local mechanism = Managers.mechanism
+        local outcome = mechanism and mechanism:end_result()
+        PDI.session_manager.finalize_score(outcome)
         if open_ui_on_end_screen then
-            PDI.ui_manager.toggle_view()
+            PDI.ui_manager.open_view()
         end
-	end
-    if PDI.data.session_data and PDI.utilities.in_game() then
-        local game_mode_state = Managers.state.game_mode:game_mode_state()
-        PDI.session_manager.update_current_session_info({["status"] = game_mode_state})
+    end
+    if previous_state_name == "StateTitle" and state_name == "StateMainMenu" then
+        PDI.lookup_manager.add_master_item_lookup_table()
     end
     previous_state_name = state_name
-    previous_status = status
 end
 
---Hook to check if a session has ended, to update info in the save files--
-mod:hook_safe(CLASS.GameModeManager, "rpc_game_mode_end_conditions_met", function(self, channel_id, outcome_id)
-	local outcome = NetworkLookup.game_mode_outcomes[outcome_id]
-    PDI.session_manager.update_current_session_info({["outcome"] = outcome})
+mod:hook_safe(CLASS.GameModeManager, "_set_end_conditions_met", function(self, outcome)
+    PDI.session_manager.record_outcome(outcome)
 end)
 
 --Toggle the PDI UI--
@@ -145,15 +136,17 @@ function mod.debug_dump()
     local filename = "PDI_data_dump_"..datetime_string
     PDI.utilities.dump(PDI.data, filename)
     DMF:dtf(PDI.data, "PDI_data_dump_"..datetime_string, 20)
+    DMF:dtf(PDI.lookup_manager.get_lookup_tables().damage_categories, "PDI_damage_categories_"..datetime_string, 20)
     mod:notify(mod:localize("mloc_notification_data_dup_successful"))
 end
 --Function to clear all user report templates--
 function mod.clear_user_reports()
+    if not PDI.bootstrap_complete then return end
     local user_reports = PDI.data.save_data.report_templates
-    for key, _ in pairs(user_reports) do
-        user_reports[key] = nil
+    if user_reports then
+        for key in pairs(user_reports) do user_reports[key] = nil end
     end
-    PDI.save_manager.save("save_data", PDI.data.save_data)
+    PDI.save_manager.save_user_data()
     :next(
         function()
             mod:notify(mod:localize("mloc_notification_user_reports_cleared"))

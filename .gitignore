@@ -1,0 +1,5 @@
+/.omp/
+.vscode*
+/.VSCodeCounter/
+/.agent/
+/.agents/

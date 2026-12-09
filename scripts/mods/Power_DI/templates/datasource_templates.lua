@@ -1,12 +1,11 @@
 local mod = get_mod("Power_DI")
 local utilities = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\utilities]])
-local SmartTag = require("scripts/extension_systems/smart_tag/smart_tag")
-local remove_tags_reason_lookup = table.mirror_array_inplace(table.keys(SmartTag.REMOVE_TAG_REASONS))local datasource_templates = {}
+local Block = require("scripts/utilities/attack/block")
+local datasource_templates = {}
 local data_locations = {}
 
 
 mod.cache.active_interactions = {}
-mod.cache.active_smart_tags = {}
 mod.cache.active_player_states = {}
 mod.cache.player_ability_num_charges = {}
 mod.cache.player_psyker_grenade_abilities = {}
@@ -21,12 +20,10 @@ local vector_to_string = utilities.vector_to_string
 
 --Function to lookup which data location to use for the buff functions--
 local buff_data_location_lookup = function (class_name)
-    local lookup = {
-        PlayerUnitBuffExtension = data_locations.PlayerBuffExtension(),
-        PlayerHuskBuffExtension = data_locations.PlayerBuffExtension(),
-        MinionBuffExtension = data_locations.MinionBuffExtension(),
-    }
-    return lookup[class_name]
+    if class_name == "MinionBuffExtension" then
+        return data_locations.MinionBuffExtension()
+    end
+    return data_locations.PlayerBuffExtension()
 end
 --Datasource hook functions--
 local add_attack_result = function (self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
@@ -53,10 +50,8 @@ local add_attack_result = function (self, damage_profile, attacked_unit, attacki
 
     output_table[#output_table+1] = attack_report
 end
-local rpc_player_blocked_attack = function (self, channel_id, unit_id, attacking_unit_id, hit_world_position, block_broken, weapon_template_id, attack_type_id)
+local player_blocked_attack = function (player_unit, attacking_unit, hit_world_position, block_broken, weapon_template, attack_type, block_cost, is_perfect_block)
     local output_table = data_locations.PlayerBlockedAttacks()
-    local player_unit = managers_state.unit_spawner:unit(unit_id)
-    local attacking_unit = managers_state.unit_spawner:unit(attacking_unit_id)
 
     local temp_table = {}
 
@@ -65,8 +60,12 @@ local rpc_player_blocked_attack = function (self, channel_id, unit_id, attacking
     temp_table.player_unit_position = get_position(player_unit)
     temp_table.attacking_unit_uuid = get_unit_uuid(attacking_unit)
     temp_table.attacking_unit_position = get_position(attacking_unit)
-    temp_table.weapon_template_name = NetworkLookup.weapon_templates[weapon_template_id]
-    temp_table.attack_type = NetworkLookup.attack_types[attack_type_id]
+    temp_table.weapon_template_name = weapon_template and weapon_template.name
+    temp_table.attack_type = attack_type
+    temp_table.hit_world_position = hit_world_position and vector_to_string(hit_world_position)
+    temp_table.block_broken = block_broken
+    temp_table.block_cost = block_cost
+    temp_table.is_perfect_block = is_perfect_block
 
     output_table[#output_table+1] = temp_table
 end
@@ -93,7 +92,7 @@ local rpc_interaction_started = function (self, channel_id, unit_id, is_level_un
     local extension = self._unit_to_extension_map[interactee_unit]
     local interaction_type = extension:interaction_type()
 
-    active_interactions[unit_id] = interactor_unit
+    active_interactions[interactee_unit] = interactor_unit
     
     local temp_table ={}
 
@@ -113,11 +112,14 @@ local rpc_interaction_stopped = function (self, channel_id, unit_id, is_level_un
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
-    local interactor_unit = active_interactions[unit_id]
+    local interactor_unit
+    if interactor_game_object_id ~= -1 then
+        interactor_unit = unit_spawner_manager:unit(interactor_game_object_id, false)
+    end
     local extension = self._unit_to_extension_map[interactee_unit]
     local interaction_type = extension:interaction_type()
 
-    active_interactions[unit_id] = nil
+    active_interactions[interactee_unit] = nil
 
     local temp_table ={}
 
@@ -137,8 +139,8 @@ local rpc_interaction_set_missing_player = function (self, channel_id, unit_id, 
     local output_table = data_locations.InteracteeSystem()
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
-    local interactor_unit = active_interactions[unit_id]
     local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
+    local interactor_unit = active_interactions[interactee_unit]
 
     local temp_table ={}
 
@@ -206,157 +208,101 @@ local rpc_player_unit_exit_coherency = function (self, channel_id, game_object_i
 
     output_table[#output_table+1] = temp_table
 end
-local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id, server_index, _owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_specialization)
-
-    local class_name = self.__class_name
-    local output_table = buff_data_location_lookup(class_name)
-    local buff_lookup_table = mod.cache.buffs
-    local unit_spawner_manager = managers_state.unit_spawner
-    local unit = unit_spawner_manager:unit(game_object_id)
-    local unit_uuid = get_unit_uuid(unit)
-    local server_index_uuid = unit_uuid.."_"..server_index
-
-    local temp_table = {}
-
-    temp_table.event = "add_buff"
-    temp_table.unit_uuid = unit_uuid
-    temp_table.unit_position = get_position(unit)
-    temp_table.time = get_gameplay_time()
-    
-    temp_table.buff_template_id = buff_template_id
-    temp_table.optional_lerp_value = optional_lerp_value
-    temp_table.optional_parent_buff_id = optional_parent_buff_template_id
-    temp_table.optional_item_slot_id = optional_item_slot_id
-    temp_table.from_specialization = from_specialization
-    temp_table.server_index = server_index
-
-    buff_lookup_table[server_index_uuid] = temp_table
-    output_table[#output_table+1] = temp_table
+local function add_buff_row(self, unit, unit_uuid, event, buff_template_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id, server_index)
+    local row = {
+        event = event,
+        unit_uuid = unit_uuid,
+        unit_position = get_position(unit),
+        time = get_gameplay_time(),
+        buff_template_id = buff_template_id,
+        optional_lerp_value = optional_lerp_value,
+        optional_item_slot_id = optional_item_slot_id,
+        optional_parent_buff_id = optional_parent_buff_template_id,
+        from_talent_id = from_talent_id,
+        from_specialization = from_talent_id,
+        server_index = server_index,
+    }
+    local output = buff_data_location_lookup(self.__class_name)
+    output[#output + 1] = row
+    return row
 end
-local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff_template_id, server_index_array, _owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id)
 
-    local class_name = self.__class_name
-    local output_table = buff_data_location_lookup(class_name)
-    local buff_lookup_table = mod.cache.buffs
-    local unit_spawner_manager = managers_state.unit_spawner
-    local unit = unit_spawner_manager:unit(game_object_id)
+local rpc_add_buff = function(self, channel_id, game_object_id, buff_template_id, server_index, _owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id)
+    local unit = managers_state.unit_spawner:unit(game_object_id)
     local unit_uuid = get_unit_uuid(unit)
-    local server_index_uuid = unit_uuid.."_"..server_index_array[1]
-
-    local temp_table = {}
-
-    temp_table.event = "add_buff_with_stacks"
-    temp_table.unit_uuid = unit_uuid
-    temp_table.unit_position = get_position(unit)
-    temp_table.time = get_gameplay_time()
-    
-    temp_table.buff_template_id = buff_template_id
-    temp_table.optional_lerp_value = optional_lerp_value
-    temp_table.optional_parent_buff_id = optional_parent_buff_template_id
-    temp_table.optional_item_slot_id = optional_item_slot_id
-
-    buff_lookup_table[server_index_uuid] = temp_table
-    output_table[#output_table+1] = temp_table
+    if unit_uuid and buff_template_id and server_index then
+        mod.cache.buffs[unit_uuid.."_"..server_index] = add_buff_row(self, unit, unit_uuid, "add_buff", buff_template_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id, server_index)
+    end
 end
+
+local rpc_add_buff_with_stacks = function(self, channel_id, game_object_id, buff_template_id, server_index_array, _owner_unit_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id)
+    if not buff_template_id or type(server_index_array) ~= "table" or #server_index_array == 0 then
+        return
+    end
+    local unit = managers_state.unit_spawner:unit(game_object_id)
+    local unit_uuid = get_unit_uuid(unit)
+    if not unit_uuid then
+        return
+    end
+    local row = add_buff_row(self, unit, unit_uuid, "add_buff_with_stacks", buff_template_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id)
+    local buffs = mod.cache.buffs
+    for _, server_index in ipairs(server_index_array) do
+        buffs[unit_uuid.."_"..server_index] = row
+    end
+end
+
+local function record_buff_event(self, unit, unit_uuid, server_index, event, activation_frame)
+    if not unit_uuid or not server_index then
+        return
+    end
+    local buffs = mod.cache.buffs
+    local key = unit_uuid.."_"..server_index
+    local buff = buffs[key]
+    if not buff then
+        return
+    end
+    local row = add_buff_row(self, unit, unit_uuid, event, buff.buff_template_id, buff.optional_lerp_value, buff.optional_item_slot_id, buff.optional_parent_buff_id, buff.from_talent_id, server_index)
+    row.activation_frame = activation_frame
+    if event == "remove_buff" then
+        buffs[key] = nil
+    end
+end
+
 local rpc_remove_buff = function(self, channel_id, game_object_id, server_index)
-    local class_name = self.__class_name
-    local output_table = buff_data_location_lookup(class_name)
-    local buff_lookup_table = mod.cache.buffs
-    local unit_spawner_manager = managers_state.unit_spawner
-    local unit = unit_spawner_manager:unit(game_object_id)
-    local unit_uuid = get_unit_uuid(unit)
-    local server_index_uuid = unit_uuid.."_"..server_index
-    local buff_lookup = buff_lookup_table[server_index_uuid]
+    local unit = managers_state.unit_spawner:unit(game_object_id)
+    record_buff_event(self, unit, get_unit_uuid(unit), server_index, "remove_buff")
+end
 
-    if not buff_lookup then
+local function record_buff_events(self, game_object_id, server_index_array, event, activation_frame)
+    if type(server_index_array) ~= "table" or #server_index_array == 0 then
         return
     end
-
-    local temp_table = {}
-
-    temp_table.event = "remove_buff"
-    temp_table.unit_uuid = unit_uuid
-    temp_table.unit_position = get_position(unit)
-    temp_table.time = get_gameplay_time()
-    
-    temp_table.buff_template_id = buff_lookup.buff_template_id
-    temp_table.optional_lerp_value = buff_lookup.optional_lerp_value
-    temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_template_id
-    temp_table.optional_item_slot_id = buff_lookup.optional_item_slot_id
-    temp_table.from_specialization = buff_lookup.from_specialization
-    temp_table.server_index = server_index
-
-    output_table[#output_table+1] = temp_table
+    local unit = managers_state.unit_spawner:unit(game_object_id)
+    local unit_uuid = get_unit_uuid(unit)
+    for _, server_index in ipairs(server_index_array) do
+        record_buff_event(self, unit, unit_uuid, server_index, event, activation_frame)
+    end
 end
+
+local rpc_remove_buff_stacks = function(self, channel_id, game_object_id, server_index_array)
+    record_buff_events(self, game_object_id, server_index_array, "remove_buff")
+end
+
 local rpc_buff_batched_proc_set_active_time = function(self, channel_id, game_object_id, server_index_array, activation_frame)
-    local class_name = self.__class_name
-    local output_table = buff_data_location_lookup(class_name)
-    local buff_lookup_table = mod.cache.buffs
-    local unit_spawner_manager = managers_state.unit_spawner
-    local unit = unit_spawner_manager:unit(game_object_id)
-    local unit_uuid = get_unit_uuid(unit)
-
-    for i = 1, #server_index_array do
-        local server_index = server_index_array[i]
-        local server_index_uuid = unit_uuid.."_"..server_index
-        local buff_lookup = buff_lookup_table[server_index_uuid]
-
-        if buff_lookup then
-            local temp_table = {}
-
-            temp_table.event = "buff_proc_set_active_time"
-            temp_table.unit_uuid = unit_uuid
-            temp_table.unit_position = get_position(unit)
-            temp_table.time = get_gameplay_time()
-            
-            temp_table.buff_template_id = buff_lookup.buff_template_id
-            temp_table.optional_lerp_value = buff_lookup.optional_lerp_value
-            temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_template_id
-            temp_table.optional_item_slot_id = buff_lookup.optional_item_slot_id
-            temp_table.from_specialization = buff_lookup.from_specialization
-            temp_table.activation_frame = activation_frame
-
-            output_table[#output_table+1] = temp_table
-        end
-    end
+    record_buff_events(self, game_object_id, server_index_array, "buff_proc_set_active_time", activation_frame)
 end
+
 local rpc_buff_set_start_time = function(self, channel_id, game_object_id, server_index, activation_frame)
-    local class_name = self.__class_name
-    local output_table = buff_data_location_lookup(class_name)
-    local buff_lookup_table = mod.cache.buffs
-    local unit_spawner_manager = managers_state.unit_spawner
-    local unit = unit_spawner_manager:unit(game_object_id)
-    local unit_uuid = get_unit_uuid(unit)
-    local server_index_uuid = unit_uuid.."_"..server_index
-    local buff_lookup = buff_lookup_table[server_index_uuid]
-
-    if not buff_lookup then
-        return
-    end
-    
-    local temp_table = {}
-
-    temp_table.event = "buff_set_start_time"
-    temp_table.unit_uuid = unit_uuid
-    temp_table.unit_position = get_position(unit)
-    temp_table.time = get_gameplay_time()
-    
-    temp_table.buff_template_id = buff_lookup.buff_template_id
-    temp_table.optional_lerp_value = buff_lookup.optional_lerp_value
-    temp_table.optional_parent_buff_id = buff_lookup.optional_parent_buff_template_id
-    temp_table.optional_item_slot_id = buff_lookup.optional_item_slot_id
-    temp_table.from_specialization = buff_lookup.from_specialization
-    temp_table.activation_frame = activation_frame
-
-    output_table[#output_table+1] = temp_table
+    local unit = managers_state.unit_spawner:unit(game_object_id)
+    record_buff_event(self, unit, get_unit_uuid(unit), server_index, "buff_set_start_time", activation_frame)
 end
 local rpc_player_collected_materials = function(self, channel_id, peer_id, material_type_lookup, material_size_lookup)
     local output_table = data_locations.PickupSystem()
-    local unit_spawner_manager = managers_state.unit_spawner
     local player = Managers.player:player(peer_id, 1)
-    local player_unit = player.player_unit
+    local player_unit = player and player.player_unit
     
     local temp_table = {}
+    temp_table.peer_id = peer_id
 
     temp_table.player_unit_uuid = get_unit_uuid(player_unit)
     temp_table.time = get_gameplay_time()
@@ -445,11 +391,12 @@ local rpc_start_pickup_animation = function (self, channel_id, pickup_id, pickup
 
     output_table[#output_table+1] = temp_table
 end
-local rpc_start_place_animation = function (self, channel_id, pickup_id, pickup_is_level_unit, end_id, end_is_level_unit)
+local rpc_start_place_animation = function (self, channel_id, pickup_id, pickup_is_level_unit, end_id, end_is_level_unit, swapped_pickup_id, swapped_pickup_is_level_unit)
     local output_table = data_locations.PickupAnimationSystem()
 	local unit_spawner_manager = managers_state.unit_spawner
 	local pickup_unit = unit_spawner_manager:unit(pickup_id, pickup_is_level_unit)
 	local player_unit = unit_spawner_manager:unit(end_id, end_is_level_unit)
+    local swapped_pickup_unit = swapped_pickup_id and unit_spawner_manager:unit(swapped_pickup_id, swapped_pickup_is_level_unit)
 
 	local temp_table = {}
     
@@ -459,6 +406,8 @@ local rpc_start_place_animation = function (self, channel_id, pickup_id, pickup_
     temp_table.pickup_unit_position = get_position(pickup_unit)
     temp_table.player_unit_uuid = get_unit_uuid(player_unit)
     temp_table.player_unit_position = get_position(player_unit)
+    temp_table.swapped_pickup_unit_uuid = get_unit_uuid(swapped_pickup_unit)
+    temp_table.swapped_pickup_unit_position = get_position(swapped_pickup_unit)
 
     output_table[#output_table+1] = temp_table
 end
@@ -608,7 +557,7 @@ local rpc_player_unequip_item_from_slot = function(self, channel_id, go_id, slot
     local slot_name = NetworkLookup.player_inventory_slot_names[slot_id]
     local equipment = self._equipment
     local slot = equipment[slot_name]
-    local item_name = slot.item
+    local item_name = slot.item.name
 
     local temp_table = {}
 
@@ -786,8 +735,7 @@ local rpc_minigame_sync_start = function (self, channel_id, unit_id, is_level_un
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -804,8 +752,7 @@ local rpc_minigame_sync_stop = function (self, channel_id, unit_id, is_level_uni
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -822,8 +769,7 @@ local rpc_minigame_sync_completed = function (self, channel_id, unit_id, is_leve
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -831,7 +777,7 @@ local rpc_minigame_sync_completed = function (self, channel_id, unit_id, is_leve
     temp_table.interactor_unit = get_unit_uuid(interactor_unit)
     temp_table.interactor_unit_position = get_position(interactor_unit)
     temp_table.interactee_unit = get_unit_uuid(interactee_unit)
-    temp_table.interactee_unit_position = get_position(interactor_unit)
+    temp_table.interactee_unit_position = get_position(interactee_unit)
 
     output_table[#output_table+1] = temp_table
 end
@@ -871,8 +817,7 @@ local rpc_decoder_device_place_unit = function (self, channel_id, unit_id)
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, true)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -889,8 +834,7 @@ local rpc_decoder_device_start_decode = function (self, channel_id, unit_id)
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, true)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -907,8 +851,7 @@ local rpc_decoder_device_decode_interrupt = function (self, channel_id, unit_id)
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, true)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -925,8 +868,7 @@ local rpc_decoder_device_finished = function (self, channel_id, unit_id)
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, true)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -943,8 +885,7 @@ local rpc_scanning_device_finished = function (self, channel_id, unit_id)
     local active_interactions = mod.cache.active_interactions
     local unit_spawner_manager = managers_state.unit_spawner
     local interactee_unit = unit_spawner_manager:unit(unit_id, true)
-    local interactor_unit_id = active_interactions[unit_id]
-    local interactor_unit = interactor_unit_id and unit_spawner_manager:unit(interactor_unit_id)
+    local interactor_unit = active_interactions[interactee_unit]
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
@@ -963,155 +904,67 @@ local rpc_scanning_device_hot_join = function (self, channel_id, unit_id, past_s
     local temp_table = {}
 
     temp_table.time = get_gameplay_time()
-    temp_table.event = "scanning_device_finished"
+    temp_table.event = "scanning_device_hot_join"
     temp_table.interactee_unit = get_unit_uuid(interactee_unit)
     temp_table.interactee_unit_position = get_position(interactee_unit)
-    temp_table.past_spline_start_position = past_spline_start_position and tostring(past_spline_start_position)
-    temp_table.at_end_position = at_end_position and tostring(at_end_position)
-    temp_table.reached_end_of_spline = reached_end_of_spline and tostring(reached_end_of_spline)
+    temp_table.past_spline_start_position = past_spline_start_position
+    temp_table.at_end_position = at_end_position
+    temp_table.reached_end_of_spline = reached_end_of_spline
 
     output_table[#output_table+1] = temp_table
 end
-local rpc_set_smart_tag = function (self, channel_id, tag_id, template_name_id, tagger_game_object_id, target_game_object_id, target_level_index, target_location)
-    local output_table = data_locations.SmartTagSystem()
-    local active_smart_tags = mod.cache.active_smart_tags
-	local unit_spawner_manager = managers_state.unit_spawner
-    local template_name = NetworkLookup.smart_tag_templates[template_name_id]
-	local tagger_unit = tagger_game_object_id and unit_spawner_manager:unit(tagger_game_object_id)
-	local target_unit
-    local temp_table = {}
+local function smart_tag_row(tag_id, event, template_name, tagger_unit, target_unit, target_location)
+    local output = data_locations.SmartTagSystem()
+    local row = {
+        time = get_gameplay_time(),
+        event = event,
+        tag_id = tag_id,
+        template_name = template_name,
+        tagger_unit_uuid = get_unit_uuid(tagger_unit),
+        target_unit_uuid = get_unit_uuid(target_unit),
+        target_location = target_location and vector_to_string(target_location),
+    }
+    output[#output + 1] = row
+    return row
+end
 
-    local taget_unit_is_level_unit
-
-	if target_game_object_id then
-        taget_unit_is_level_unit = false
-		target_unit = unit_spawner_manager:unit(target_game_object_id, taget_unit_is_level_unit)
-	elseif target_level_index then
-        taget_unit_is_level_unit = true
-		target_unit = unit_spawner_manager:unit(target_level_index, taget_unit_is_level_unit)
+local create_tag_locally = function(self, tag_id, template_name, tagger_unit, target_unit, target_location, replies, is_hotjoin_synced)
+    local event = is_hotjoin_synced and "set_smart_tag_hot_join" or "set_smart_tag"
+    local row = smart_tag_row(tag_id, event, template_name, tagger_unit, target_unit, target_location)
+    if is_hotjoin_synced then
+        local reply_names = {}
+        if replies then
+            for replier_unit, reply in pairs(replies) do
+                local uuid = get_unit_uuid(replier_unit)
+                if uuid then
+                    reply_names[uuid] = reply.name
+                end
+            end
+        end
+        row.replies = reply_names
     end
-
-    local tagger_unit_uuid = tagger_unit and get_unit_uuid(tagger_unit)
-    local target_unit_uuid = target_unit and get_unit_uuid(target_unit)
-    
-    temp_table.time = get_gameplay_time()
-    temp_table.event = "set_smart_tag"
-    temp_table.tagger_unit_uuid = tagger_unit_uuid
-    --temp_table.tagger_unit_position = tagger_unit and get_position(tagger_unit)
-    temp_table.target_unit_uuid = target_unit_uuit
-    --temp_table.target_unit_position = target_unit and get_position(target_unit)
-    temp_table.template_name = template_name
-
-    output_table[#output_table+1] = temp_table
-
-    local active_smart_tag = {}
-
-    active_smart_tag.template_name = template_name
-    active_smart_tag.tagger_unit = tagger_unit
-    active_smart_tag.tagger_unit_uuid = tagger_unit_uuid
-    active_smart_tag.target_unit = target_unit
-    active_smart_tag.target_unit_uuid = target_unit_uuid
-   
-    active_smart_tags[tag_id] = active_smart_tag
 end
-local rpc_set_smart_tag_hot_join = function (self, channel_id, tag_id, template_name_id, tagger_game_object_id, target_game_object_id, target_level_index, target_location, replier_array, reply_name_id_array)
-    local output_table = data_locations.SmartTagSystem()
-    local active_smart_tags = mod.cache.active_smart_tags
-	local unit_spawner_manager = managers_state.unit_spawner
-    local template_name = NetworkLookup.smart_tag_templates[template_name_id]
-	local tagger_unit = tagger_game_object_id and unit_spawner_manager:unit(tagger_game_object_id)
-	local target_unit
-    local temp_table = {}
-    local replies = {}
 
-	if target_game_object_id then
-		target_unit = unit_spawner_manager:unit(target_game_object_id, false)
-	elseif target_level_index then
-		target_unit = unit_spawner_manager:unit(target_level_index, true)
-	end
-
-	for i = 1, #replier_array do
-		local replier_game_object_id = replier_array[i]
-		local replier_unit = unit_spawner_manager:unit(replier_game_object_id)
-        local replier_unit_uuid = get_unit_uuid(replier_unit)
-		local reply_name_id = reply_name_id_array[i]
-		local reply_name = NetworkLookup.smart_tag_replies[reply_name_id]
-		replies[replier_unit_uuid] = reply_name
-	end
-
-    local tagger_unit_uuid = tagger_unit and get_unit_uuid(tagger_unit)
-    local target_unit_uuid = target_unit and get_unit_uuid(target_unit)
-
-    temp_table.time = get_gameplay_time()
-    temp_table.event = "set_smart_tag_hot_join"
-    temp_table.tag_id = tag_id
-    temp_table.tagger_unit_uuid = tagger_unit_uuid
-    --temp_table.tagger_unit_position = tagger_unit and get_position(tagger_unit)
-    temp_table.target_unit_uuid = target_unit_uuid
-    --temp_table.target_unit_position = target_unit and get_position(target_unit)
-    temp_table.template_name = template_name
-    temp_table.replies = replies
-
-    output_table[#output_table+1] = temp_table
-
-    local active_smart_tag = {}
-    
-    active_smart_tag.template_name = template_name
-    active_smart_tag.tagger_unit = tagger_unit
-    active_smart_tag.tagger_unit_uuid = tagger_unit_uuid
-    active_smart_tag.target_unit = target_unit
-    active_smart_tag.target_unit_uuid = target_unit_uuid
-   
-    active_smart_tags[tag_id] = active_smart_tag
+local function existing_tag_row(self, tag_id, event)
+    local tag = self._all_tags[tag_id]
+    if tag then
+        return smart_tag_row(tag_id, event, tag:template().name, tag:tagger_unit(), tag:target_unit(), tag:target_location())
+    end
 end
-local rpc_remove_smart_tag = function (self, channel_id, tag_id, reason_id)
-    local output_table = data_locations.SmartTagSystem()
-    local active_smart_tags = mod.cache.active_smart_tags
-    local active_smart_tag = active_smart_tags and active_smart_tags[tag_id]
-	local tagger_unit = active_smart_tag and active_smart_tag.tagger_unit
-    local tagger_unit_uuid = active_smart_tag and active_smart_tag.tagger_unit_uuid
-    local target_unit = active_smart_tag and active_smart_tag.target_unit
-    local target_unit_uuid = active_smart_tag and active_smart_tag.target_unit_uuid
-    local temp_table = {}
 
-    temp_table.time = get_gameplay_time()
-    temp_table.event = "remove_smart_tag"
-    temp_table.tag_id = tag_id
-    temp_table.tagger_unit_uuid = tagger_unit_uuid
-    --temp_table.tagger_unit_position = tagger_unit and get_position(tagger_unit)
-    temp_table.target_unit_uuid = target_unit_uuid
-    --temp_table.target_unit_position = target_unit and get_position(target_unit)
-    temp_table.template_name = active_smart_tag and active_smart_tag.template_name
-    temp_table.reason = remove_tags_reason_lookup[reason_id]
-
-    output_table[#output_table+1] = temp_table
-
-    active_smart_tags[tag_id] = nil
+local remove_tag_locally = function(self, tag_id, reason)
+    local row = existing_tag_row(self, tag_id, "remove_smart_tag")
+    if row then
+        row.reason = reason
+    end
 end
-local rpc_smart_tag_reply = function (self, channel_id, tag_id, replier_game_object_id, reply_name_id)
-    local output_table = data_locations.SmartTagSystem()
-    local active_smart_tags = mod.cache.active_smart_tags
-    local active_smart_tag = active_smart_tags and active_smart_tags[tag_id]
-    local replier_unit = managers_state.unit_spawner:unit(replier_game_object_id)
-	local tagger_unit = active_smart_tag and active_smart_tag.tagger_unit
-    local tagger_unit_uuid = active_smart_tag and active_smart_tag.tagger_unit_uuid
-    local target_unit = active_smart_tag and active_smart_tag.target_unit
-    local target_unit_uuid = active_smart_tag and active_smart_tag.target_unit_uuid
-    local temp_table = {}
 
-    temp_table.time = get_gameplay_time()
-    temp_table.event = "smart_tag_reply"
-    temp_table.tag_id = tag_id
-
-    temp_table.tagger_unit_uuid = tagger_unit_uuid
-    --temp_table.tagger_unit_position = get_position(tagger_unit)
-    temp_table.target_unit_uuid = target_unit_uuid
-    --temp_table.target_unit_position = get_position(target_unit)
-    temp_table.template_name = active_smart_tag and active_smart_tag.template_name
-    temp_table.replier_unit_uuid = get_unit_uuid(replier_unit)
-    --temp_table.replier_unit_position = get_position(replier_unit)
-
-    output_table[#output_table+1] = temp_table
+local add_reply_locally = function(self, tag_id, replier_unit, reply)
+    local row = existing_tag_row(self, tag_id, "smart_tag_reply")
+    if row then
+        row.reply_name = reply.name
+        row.replier_unit_uuid = get_unit_uuid(replier_unit)
+    end
 end
 local PUME_update = function (self, unit, dt, t)
     local output_table = data_locations.PlayerUnitStatus()
@@ -1165,14 +1018,12 @@ local PUME_update = function (self, unit, dt, t)
         end
     end
 end
-local rpc_trigger_timed_mood = function (self, channel_id, go_id, mood_type_id)
+local add_timed_mood = function (self, t, mood_type)
     local output_table = data_locations.PlayerUnitMoodExtension()
-    local unit_spawner_manager = managers_state.unit_spawner
-    local unit = unit_spawner_manager:unit(go_id)
-	local mood_type = NetworkLookup.moods_types[mood_type_id]
+    local unit = self._unit
     local temp_table = {}
 
-    temp_table.time = get_gameplay_time()
+    temp_table.time = t
     temp_table.player_unit_uuid = get_unit_uuid(unit)
     temp_table.player_unit_position = get_position(unit)
     temp_table.mood_type = mood_type
@@ -1250,9 +1101,9 @@ datasource_templates = {
     {   name = "PlayerBlockedAttacks",
         hook_templates = {
             {
-                hook_class = CLASS.WeaponSystem,
+                hook_class = Block,
                 hook_functions = {
-                    rpc_player_blocked_attack = rpc_player_blocked_attack,
+                    player_blocked_attack = player_blocked_attack,
                 },
             },
         },
@@ -1299,6 +1150,7 @@ datasource_templates = {
                     rpc_add_buff = rpc_add_buff,
                     rpc_add_buff_with_stacks = rpc_add_buff_with_stacks,
                     rpc_remove_buff = rpc_remove_buff,
+                    rpc_remove_buff_stacks = rpc_remove_buff_stacks,
                     rpc_buff_batched_proc_set_active_time = rpc_buff_batched_proc_set_active_time,
                     rpc_buff_set_start_time = rpc_buff_set_start_time,
                 },
@@ -1308,6 +1160,7 @@ datasource_templates = {
                 hook_functions = {
                     rpc_add_buff = rpc_add_buff,
                     rpc_remove_buff = rpc_remove_buff,
+                    rpc_remove_buff_stacks = rpc_remove_buff_stacks,
                     rpc_buff_batched_proc_set_active_time = rpc_buff_batched_proc_set_active_time,
                     rpc_buff_set_start_time = rpc_buff_set_start_time,
                 },
@@ -1322,6 +1175,7 @@ datasource_templates = {
                     rpc_add_buff = rpc_add_buff,
                     rpc_add_buff_with_stacks = rpc_add_buff_with_stacks,
                     rpc_remove_buff = rpc_remove_buff,
+                    rpc_remove_buff_stacks = rpc_remove_buff_stacks,
                     rpc_buff_batched_proc_set_active_time = rpc_buff_batched_proc_set_active_time,
                     rpc_buff_set_start_time = rpc_buff_set_start_time,
                 },
@@ -1473,10 +1327,9 @@ datasource_templates = {
             {
                 hook_class = CLASS.SmartTagSystem,
                 hook_functions = {
-                    rpc_set_smart_tag = rpc_set_smart_tag,
-                    rpc_set_smart_tag_hot_join = rpc_set_smart_tag_hot_join,
-                    rpc_remove_smart_tag = rpc_remove_smart_tag,
-                    rpc_smart_tag_reply = rpc_smart_tag_reply,
+                    _create_tag_locally = create_tag_locally,
+                    _remove_tag_locally = remove_tag_locally,
+                    _add_reply_locally = add_reply_locally,
                 },
             },
         },
@@ -1496,7 +1349,7 @@ datasource_templates = {
             {
                 hook_class = CLASS.PlayerUnitMoodExtension,
                 hook_functions = {
-                    rpc_trigger_timed_mood = rpc_trigger_timed_mood,
+                    add_timed_mood = add_timed_mood,
                 },
             },
         },

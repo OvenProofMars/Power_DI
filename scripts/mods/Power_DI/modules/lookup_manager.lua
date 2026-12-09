@@ -4,6 +4,9 @@ local PDI, utilities, master_data_items_cache
 local lookup_manager = {}
 local game_lookup_tables = {}
 local registered_lookup_tables = {}
+local minion_categories_revision
+local damage_categories_revision
+local CUSTOM_LOOKUP_PATH = "Power_DI/scripts/mods/Power_DI/templates/custom_lookup_table_templates/"
 
 
 --Function to initialize the lookup tables based on the game's tables--
@@ -16,15 +19,52 @@ local function add_game_lookup_tables()
     end
 end
 
---Function to initialize the custome lookup tables--
+local function hash_minion_categories(categories)
+    local rows = {}
+    for name, category in pairs(categories) do
+        rows[#rows + 1] = {
+            name,
+            category.attack_type or false,
+            category.faction or false,
+            category.type or false,
+            category.class or false,
+            category.display_name or false,
+            category.armor_type or false,
+        }
+    end
+    table.sort(rows, function(a, b) return a[1] < b[1] end)
+    return utilities.hash(rows)
+end
+
+local function hash_damage_categories(categories)
+    local rows = {}
+    for profile_name, category in pairs(categories) do
+        rows[#rows + 1] = {profile_name, category}
+    end
+    table.sort(rows, function(a, b) return a[1] < b[1] end)
+    return utilities.hash(rows)
+end
+
+lookup_manager.get_minion_categories_revision = function()
+    return minion_categories_revision
+end
+
+lookup_manager.get_damage_categories_revision = function()
+    return damage_categories_revision
+end
+
 local function add_custom_lookup_tables()
-    local path = "Power_DI/scripts/mods/Power_DI/templates/custom_lookup_table_templates/"
-    local index = mod:io_dofile(path.."index")
+    local index = mod:io_dofile(CUSTOM_LOOKUP_PATH.."index")
     for _, value in ipairs(index) do
         local template = {}
         template.name = value
-        template.lookup_table = mod:io_dofile(path..value)
+        template.lookup_table = mod:io_dofile(CUSTOM_LOOKUP_PATH..value)
         mod.lookup_tables.register_lookup_table(template)
+        if value == "minion_categories" then
+            minion_categories_revision = hash_minion_categories(template.lookup_table)
+        elseif value == "damage_categories" then
+            damage_categories_revision = hash_damage_categories(template.lookup_table)
+        end
     end
 end
 
@@ -55,7 +95,13 @@ end
 
 --Function to add the MasterItems to the lookup table, only triggered after login--
 lookup_manager.add_master_item_lookup_table = function()
-    game_lookup_tables["MasterItems"] = utilities.safe_clone(master_data_items_cache:get_cached())
+    local cached_items = master_data_items_cache:get_cached()
+    game_lookup_tables["MasterItems"] = utilities.safe_clone(cached_items)
+    if cached_items and registered_lookup_tables.damage_categories then
+        local categories = mod:io_dofile(CUSTOM_LOOKUP_PATH.."damage_categories")
+        local revision = hash_damage_categories(categories)
+        registered_lookup_tables.damage_categories, damage_categories_revision = categories, revision
+    end
     PDI.save_manager.save("game_lookup_tables", game_lookup_tables)
 end
 

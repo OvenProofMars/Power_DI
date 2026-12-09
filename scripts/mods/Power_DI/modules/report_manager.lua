@@ -3,68 +3,94 @@ local PDI, user_reports
 local report_manager = {}
 report_manager.registered_reports = {}
 
---Generate the filter function from a string, function will be run in separate environment--
-local function generate_filter_function (template)
-    PDI.debug("generate_filter_function", "start")
-    local registered_dataset = PDI.dataset_manager.get_dataset_template(template.dataset_name)
-    local function_string = template.filter_function_string
-    if not function_string then
-        local function_string_prefix = [[local arg1 = select(1, ...) return ]]
-        if template.filters[1] and template.filters[1] ~= "" then
-            for i = 1,#template.filters,1 do
-                local filter_string = template.filters[i]
-                function_string = (function_string or "").."("..filter_string..")"
-                if i < #template.filters then
-                    function_string = function_string.." and "
-                end
+-- Normalize only operators in Lua code, not strings or comments.
+local function normalize_expression(text)
+    local out, i, n = {}, 1, #text
+    while i <= n do
+        local c, nextc = text:sub(i, i), text:sub(i + 1, i + 1)
+        local start = i
+        if c == "'" or c == '"' then
+            i = i + 1
+            while i <= n do
+                local ch = text:sub(i, i)
+                if ch == "\\" then i = i + 2
+                elseif ch == c then i = i + 1; break
+                else i = i + 1 end
             end
-            for field_name, _ in pairs(registered_dataset.legend) do
-                function_string = string.gsub(function_string,field_name,"localize(arg1."..field_name..")")
-            end
-            function_string = string.gsub(function_string,"=","==")
-            function_string = string.gsub(function_string,"~","~=")
-            function_string = function_string_prefix..function_string
         else
-            function_string = "return true"
-        end
-    end
-    local filter_function = Mods.lua.loadstring(function_string)
-    local functions_table = {
-        select=select,
-        localize = PDI.utilities.localize
-    }
-    setfenv(filter_function, functions_table)
-    PDI.debug("generate_filter_function", "start")
-    return filter_function
-end
---Generate the calculated field functions from strings, functions will be run in separate environment--
-local function generate_calculated_field_functions (template)
-    PDI.debug("generate_calculated_field_functions", "start")
-    local calculated_field_functions = {}
-    local registered_dataset = PDI.dataset_manager.get_dataset_template(template.dataset_name)
-    local value_templates = template.values
-
-    for _, value_template in ipairs(value_templates) do
-        if value_template.type == "calculated_field" then
-            local function_string = value_template.function_string
-            local function_string_prefix = [[local arg1 = select(1, ...) return ]]
-            for _, value_template_2 in ipairs(value_templates) do
-                local field_name = value_template_2.label                
-                if value_template_2.type ~= "calculated_field" then
-                    function_string = string.gsub(function_string, field_name, "arg1."..field_name)
-                end
+            local comment = c == "-" and nextc == "-"
+            local bracket_start = comment and i + 2 or i
+            local eq = text:sub(bracket_start, bracket_start) == "["
+                and text:match("^%[(=*)%[", bracket_start)
+            if eq then
+                local close = "]" .. eq .. "]"
+                local at = text:find(close, bracket_start + #eq + 2, true)
+                i = at and at + #close or n + 1
+            elseif comment then
+                local at = text:find("[\r\n]", i + 2)
+                i = at or n + 1
+            elseif (c == "=" or c == "~") and nextc ~= "="
+                and (c ~= "=" or (text:sub(i - 1, i - 1) ~= ">"
+                    and text:sub(i - 1, i - 1) ~= "<"
+                    and text:sub(i - 1, i - 1) ~= "="
+                    and text:sub(i - 1, i - 1) ~= "~")) then
+                out[#out + 1] = c .. "="
+                i = i + 1
+                start = i
+            else
+                i = i + 1
             end
-            function_string = function_string
-            function_string = string.gsub(function_string,"=","==")
-            function_string = function_string_prefix..function_string
-            
-            local filter_function = Mods.lua.loadstring(function_string)
-            setfenv(filter_function, {select=select})
-            calculated_field_functions[value_template.label] = filter_function
+        end
+        if i > start then out[#out + 1] = text:sub(start, i - 1) end
+    end
+    return table.concat(out)
+end
+
+local function compile_expression(expression, fields, localize, label)
+    local row
+    local env = setmetatable({select = select}, {__index = function(_, key)
+        if fields[key] then
+            local value = row[key]
+            if localize then return PDI.utilities.localize(value) end
+            return value
+        end
+    end})
+    local fn, err = Mods.lua.loadstring("local arg1 = select(1, ...) return (\n" .. normalize_expression(expression) .. "\n)")
+    if not fn then error((label and (label .. ": ") or "") .. tostring(err)) end
+    setfenv(fn, env)
+    return function(input)
+        row = input
+        return fn(input)
+    end
+end
+
+local function generate_filter_function(template)
+    if template.filter_function_string then
+        local fn, err = Mods.lua.loadstring(template.filter_function_string)
+        if not fn then error(err) end
+        setfenv(fn, {select = select, localize = PDI.utilities.localize})
+        return fn
+    end
+    local filters = {}
+    for _, filter in ipairs(template.filters or {}) do
+        if filter ~= "" then filters[#filters + 1] = "(\n" .. filter .. "\n)" end
+    end
+    if #filters == 0 then return function() return true end end
+    local legend = PDI.dataset_manager.get_dataset_template(template.dataset_name).legend
+    return compile_expression(table.concat(filters, " and "), legend, true)
+end
+
+local function generate_calculated_field_functions(template)
+    local fields, functions = {}, {}
+    for _, value in ipairs(template.values) do
+        if value.type ~= "calculated_field" then fields[value.label] = true end
+    end
+    for _, value in ipairs(template.values) do
+        if value.type == "calculated_field" then
+            functions[value.label] = compile_expression(value.function_string, fields, false, value.label)
         end
     end
-    PDI.debug("generate_calculated_field_functions", "end")
-    return calculated_field_functions
+    return functions
 end
 
 --Generate the functions that get used to format the final values--
@@ -85,7 +111,8 @@ local function generate_field_format_functions (template)
         elseif value_template.format == "percentage" then
             local function percent_format(input)
                 local value = input[value_template.label]
-                local output = string.format("%.1f", tostring(value*100))
+                if value ~= value or value == math.huge or value == -math.huge then value = 0 end
+                local output = string.format("%.1f", value * 100)
                 output = output.."%"
                 
                 return output
@@ -97,33 +124,14 @@ local function generate_field_format_functions (template)
     return field_format_functions
 end
 
---Coroutine that generates a legend of the values of the fields in a dataset, currently not used--
--- local function generate_legend_cache_coroutine(template)
---     PDI.debug("generate_legend_cache_coroutine", "start")
---     legend_cache = {}
---     local dataset = PDI.data.session_data.datasets[template.dataset_name]
---     for _, item in pairs(dataset) do
---         for value_name, value in pairs(item) do
---             if PDI.coroutine_manager.must_yield() then
---                 coroutine:yield()
---             end
---             legend_cache[value_name] = legend_cache[value_name] or {}
---             legend_cache[value_name].type = type(value)
---             legend_cache[value_name].values = legend_cache[value_name].values or {}
---             legend_cache[value_name].values[value] = legend_cache[value_name].values[value] and legend_cache[value_name].values[value] +1 or 1
---         end
---     end
---     PDI.debug("generate_legend_cache_coroutine", "end")
--- end
 
 --Coroutine that generates a pivot table from a dataset--
-local function generate_pivot_table_report_coroutine(template)
+local function generate_pivot_table_report_coroutine(template, dataset)
     PDI.debug("generate_pivot_table_report_coroutine", "start")
 
     local filter_function = generate_filter_function(template)
     local dataset_template = PDI.dataset_manager.get_dataset_template(template.dataset_name)
     local column_type = dataset_template.legend[template.columns[1]]
-    local dataset = PDI.data.session_data.datasets[template.dataset_name]
     local report_output = {}
     report_output.data = {}
     report_output.values_as_rows = {}
@@ -213,7 +221,7 @@ local function generate_pivot_table_report_coroutine(template)
                 local values_table = column_table.values
                 for value_name, calculated_field_function in pairs(functions_table) do
                     local calculated_value = calculated_field_function(values_table)
-                    if calculated_value == math.huge then
+                    if calculated_value ~= calculated_value or calculated_value == math.huge or calculated_value == -math.huge then
                         calculated_value = 0
                     end
                     values_table[value_name] = calculated_value
@@ -359,7 +367,6 @@ local function generate_pivot_table_report_coroutine(template)
         generate_values_structure(report_output.data, output_table, report_output.columns, field_name)
     end
     PDI.debug("generate_pivot_table_report_coroutine", "values structure end")
-    PDI.data.session_data.reports[template.id] = report_output
     PDI.debug("generate_pivot_table_report_coroutine", "end")
     return report_output
 end
@@ -391,7 +398,7 @@ end
 report_manager.register_report = function(template)
     if not template or type(template) ~= "table" then
         error("required report template not supplied")
-    elseif not template.name and not type(template.name) == "string" then
+    elseif type(template.name) ~= "string" or template.name == "" then
         error("template does not contain a valid name")
     else
         report_manager.registered_reports[template.name] = template
@@ -458,80 +465,51 @@ end
 report_manager.prepare_session = function(session)
     session.report_template_hash_lookup = session.report_template_hash_lookup or {}
     session.reports = session.reports or {}
-    -- for report_id, _ in pairs(user_reports) do
-    --     session.reports[report_id] = session.reports[report_id] or {}
-    -- end
 end
 
---Function to create a legend of the values of the fields in a dataset, currently not used--
--- report_manager.generate_legend_cache = function(template)
---     return PDI.coroutine_manager.new(generate_legend_cache_coroutine, template)
--- end
-
-report_manager.check_report_template_hash = function(report_template)
-    local report_id = report_template.id
-    local report_template_hash = PDI.utilities.hash(report_template)
-    local report_hash_lookup = PDI.data.session_data.report_template_hash_lookup
-    local report_hash =  report_hash_lookup and report_hash_lookup[report_id]
-
-    return report_hash and report_hash == report_template_hash
+report_manager.check_report_template_hash = function(session, template)
+    local revision = session.dataset_revision_lookup[template.dataset_name]
+    return revision ~= nil and session.reports[template.id] ~= nil
+        and session.report_template_hash_lookup[template.id]
+            == "pdi-audit-1:" .. revision .. ":" .. PDI.utilities.hash(template)
 end
 
---Function to generate a report, returns a promise, uses coroutines--
-report_manager.generate_report = function(template, force)
-    local dataset_manager = PDI.dataset_manager
-    local report_id = template.id
-    local dataset_hash_check
-    local report_hash_check
-    local hash_check
-
-    if force then
-        hash_check = false
-    else
-        local dataset_name = template.dataset_name
-        local dataset_template = dataset_manager.get_dataset_template(dataset_name)
-        dataset_hash_check = dataset_manager.check_dataset_template_hash(dataset_template)
-        report_hash_check = report_manager.check_report_template_hash(template)
-        hash_check = dataset_hash_check and report_hash_check
-    end
-
-    if hash_check then
-        local report = PDI.data.session_data.reports[report_id]
-        return PDI.promise.resolved({report, true})
-    else
-        local dataset_name = template.dataset_name
-        local promise = PDI.promise:new()
-        local dataset_template = dataset_manager.get_dataset_template(dataset_name)
-        dataset_manager.generate_dataset(dataset_template, force)
-        :next(
-            function()
-                return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, template)
-            end,
-            function(err)
-                return promise:reject(err)
+report_manager.generate_report = function(session, template, force)
+    local manager = PDI.dataset_manager
+    local state = manager.publication_state(session)
+    local token = {}
+    state.reports[template.id] = token
+    local dataset, revision
+    return PDI.promise.resolved():next(function()
+        local dataset_template = manager.get_dataset_template(template.dataset_name)
+        if not dataset_template then
+            return PDI.promise.rejected("Unknown dataset: " .. tostring(template.dataset_name))
+        end
+        if not force and manager.check_dataset_template_hash(session, dataset_template)
+            and report_manager.check_report_template_hash(session, template) then
+            return {session.reports[template.id], true}
+        end
+        return manager.generate_dataset(session, dataset_template, force):next(function(result)
+            dataset = result[1]
+            if session.datasets[template.dataset_name] == dataset then
+                revision = session.dataset_revision_lookup[template.dataset_name]
             end
-        )
-        :next(
-            function(data)
-                if data then
-                    local hash = PDI.utilities.hash(template)
-                    local report_hash_lookup = PDI.data.session_data.report_template_hash_lookup
-
-                    if force then
-                        report_hash_lookup[report_id] = nil
-                    else
-                        report_hash_lookup[report_id] = hash
-                    end
-                    
-                    return promise:resolve({data, false})
-                end
-            end,
-            function(err)
-                return promise:reject(err)
+            return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, template, dataset)
+        end):next(function(report)
+            local published = manager.publication_state(session) == state
+                and state.reports[template.id] == token
+                and session.datasets[template.dataset_name] == dataset
+                and session.dataset_revision_lookup[template.dataset_name] == revision
+                and revision ~= nil
+            if published then
+                local hash = not force
+                    and ("pdi-audit-1:" .. revision .. ":" .. PDI.utilities.hash(template)) or nil
+                session.reports[template.id] = report
+                session.report_template_hash_lookup[template.id] = hash
             end
-        )
-        return promise
-    end
+            return {report, false, published}
+        end)
+    end)
 end
 
 

@@ -3,8 +3,9 @@ local PDI
 local dataset_manager = {}
 
 dataset_manager.registered_datasets = {}
-local shared_data = {}
-local function_set, must_yield, is_array, force_dataset_generation
+local function_set, must_yield, is_array
+local publications = setmetatable({}, {__mode = "k"})
+local CACHE_FORMAT = "pdi-audit-1:"
 
 --Wrap a function with a the coroutine yield check--
 local function coroutine_wrapper(self,fn)
@@ -20,7 +21,7 @@ end
 local function clone_datasource_coroutine (self, datasource_name)
     PDI.debug("clone_datasource_coroutine","start")
     if self.datasource_proxies[datasource_name] then
-        self.dataset = PDI.utilities.safe_clone(PDI.data.session_data.datasources[datasource_name], true)
+        self.dataset = PDI.utilities.safe_clone(self.datasources[datasource_name], true)
         PDI.debug("clone_datasource_coroutine","end")
     end
 end
@@ -30,7 +31,7 @@ local function append_datasource_coroutine (self, datasource_name)
     PDI.debug("append_datasource_coroutine", "start")
     if self.datasource_proxies[datasource_name] then
         local input_table = self.dataset
-        local datasource = PDI.data.session_data.datasources[datasource_name]
+        local datasource = self.datasources[datasource_name]
         if is_array(input_table) and is_array(datasource) then
             PDI.debug("append_datasource_coroutine", "array")
             local original_size = #input_table
@@ -102,30 +103,6 @@ local function iterate_datasource_coroutine(self, datasource, calculation_functi
     end
     PDI.debug("iterate_datasource_coroutine", "end")
 end
-
---Coroutine to iterate over a lookup table--
--- local function iterate_lookup_coroutine(self, lookup, calculation_function)
---     PDI.debug("iterate_lookup_coroutine", "start")
---     local calculation_function = coroutine_wrapper(self,calculation_function)
---     if is_array(lookup) then
---         PDI.debug("iterate_lookup_coroutine", "array")
---         for k, v in ipairs(lookup) do
---             if type(v) == "table" then
---                 v = table.clone(v)
---             end
---             calculation_function(k,v)
---         end
---     else
---         PDI.debug("iterate_lookup_coroutine", "table")
---         for k, v in pairs(lookup) do
---             if type(v) == "table" then
---                 v = table.clone(v)
---             end
---             calculation_function(k,v)
---         end
---     end
---     PDI.debug("iterate_lookup_coroutine", "end")
--- end
 
 --Coroutine to sort a dataset--
 local function sort_dataset_coroutine (self, sort_function)
@@ -246,42 +223,50 @@ local function sort_dataset_coroutine (self, sort_function)
     PDI.debug("sort_dataset_coroutine", "end")
 end
 
---Generate the proxy tables which will be available to the dataset creation functions--
-local function generate_proxies(session)
+local function generate_lookup_proxies()
     local proxies = {}
-    proxies.datasource_proxies = {}
-    proxies.lookup_proxies = {}
-    local datasources = session.datasources
-    local lookup_tables = PDI.lookup_manager.get_lookup_tables()
-   
-    for datasource_name, datasource_table in pairs(datasources) do
-        proxies.datasource_proxies[datasource_name] = PDI.utilities.create_proxy_table(datasource_table)
-    end
-    for lookup_table, lookup_data in pairs(lookup_tables) do
-        proxies.lookup_proxies[lookup_table] = PDI.utilities.create_proxy_table(lookup_data)
+    for name, data in pairs(PDI.lookup_manager.get_lookup_tables()) do
+        proxies[name] = PDI.utilities.create_proxy_table(data)
     end
     return proxies
 end
 
---Generate the shared data tables that will be accessible to the dataset creation functions--
-local function generate_session_shared_data(session)
-    local proxies = generate_proxies(session)
-    local shared_data = {}
-    for dataset_name, dataset_settings in pairs(dataset_manager.registered_datasets) do
-        shared_data[dataset_name] = {}
-        local shared_data_dataset = shared_data[dataset_name]
-        shared_data_dataset.name = dataset_name
-        shared_data_dataset.dataset = {}
-        shared_data_dataset.datasource_proxies = {}
-        shared_data_dataset.lookup_proxies = proxies.lookup_proxies
-        for _, datasource_name in pairs(dataset_settings.required_datasources) do
-            shared_data_dataset.datasource_proxies[datasource_name] = proxies.datasource_proxies[datasource_name]
-        end
-        for function_name, fn in pairs(function_set) do
-            shared_data_dataset[function_name] = fn
-        end
+local function publication_state(session)
+    local state = publications[session]
+    if not state then
+        state = {datasets = {}, reports = {}}
+        publications[session] = state
     end
-    return shared_data
+    return state
+end
+
+dataset_manager.publication_state = publication_state
+
+dataset_manager.invalidate_session = function(session)
+    publications[session] = nil
+    session.datasets = {}
+    session.reports = {}
+    session.dataset_template_hash_lookup = {}
+    session.report_template_hash_lookup = {}
+    session.dataset_revision_lookup = {}
+end
+
+local function new_request(session, template, force, promise, token)
+    local data = {
+        name = template.name, template = template, session = session,
+        session_id = session.info and session.info.session_id, force = force,
+        datasources = {}, datasource_proxies = {}, lookup_proxies = generate_lookup_proxies(),
+        dataset = {}, promise = promise, token = token,
+    }
+    for _, name in pairs(template.required_datasources) do
+        local source = session.datasources[name]
+        data.datasources[name] = source
+        data.datasource_proxies[name] = PDI.utilities.create_proxy_table(source)
+    end
+    for name, fn in pairs(function_set) do
+        data[name] = fn
+    end
+    return data
 end
 
 --Initialize module--
@@ -337,13 +322,10 @@ dataset_manager.get_available_datasets = function()
 end
 
 --Function to prepare the session data table for datasets--
-dataset_manager.prepare_session = function (session)
+dataset_manager.prepare_session = function(session)
     session.dataset_template_hash_lookup = session.dataset_template_hash_lookup or {}
+    session.dataset_revision_lookup = session.dataset_revision_lookup or {}
     session.datasets = session.datasets or {}
-    for dataset_name, dataset_template in pairs(dataset_manager.registered_datasets) do
-        session.datasets[dataset_name] = session.datasets[dataset_name] or {}
-    end
-    shared_data = generate_session_shared_data(session)
 end
 
 --Returns a dataset template by name--
@@ -351,82 +333,109 @@ dataset_manager.get_dataset_template = function(dataset_name)
     return PDI.utilities.safe_clone(dataset_manager.registered_datasets[dataset_name])
 end
 
--- dataset_manager.check_dataset_template_hash = function(dataset_name, hash)
---     local dataset_template = dataset_manager.registered_datasets[dataset_name]
---     local dataset_template_hash = dataset_template.hash
---     return dataset_template_hash == hash
--- end
-dataset_manager.check_dataset_template_hash = function(dataset_template)
-    local dataset_name = dataset_template.name
-    local dataset_template_hash = dataset_template.hash
-    local dataset_hash_lookup = PDI.data.session_data.dataset_template_hash_lookup
-    local dataset_hash =  dataset_hash_lookup and dataset_hash_lookup[dataset_name]
-    return dataset_hash and dataset_template_hash == dataset_hash
+local function dataset_cache_key(template)
+    local key = CACHE_FORMAT .. template.hash
+    if template.uses_minion_categories then
+        key = key .. ":" .. PDI.lookup_manager.get_minion_categories_revision()
+    end
+    if template.uses_damage_categories then
+        key = key .. ":" .. PDI.lookup_manager.get_damage_categories_revision()
+    end
+    return key
 end
 
---Generate a dataset, uses coroutines--
-dataset_manager.generate_dataset = function(template, force)
-    PDI.debug("generate_dataset","start")
-    force_dataset_generation = force
-    local dataset_name = template.name
-    local hash_check
-    if force then
-        hash_check = false
-    else
-        hash_check = dataset_manager.check_dataset_template_hash(template)
-    end
+local function matches_dataset_cache(session, name, key)
+    return session.dataset_template_hash_lookup[name] == key
+        and session.dataset_revision_lookup[name] ~= nil
+        and session.datasets[name] ~= nil
+end
 
-    if hash_check then
-        local dataset = PDI.data.session_data.datasets[dataset_name]
-        return PDI.promise.resolved({dataset, true})
-    else
-        local promise  = PDI.promise:new()
-        local shared_data = shared_data[template.name]
-        shared_data.promise = promise
-        shared_data.dataset = {}
-        template.dataset_function(shared_data)
-        return promise
+dataset_manager.check_dataset_template_hash = function(session, template)
+    return matches_dataset_cache(session, template.name, dataset_cache_key(template))
+end
+
+local function reject_request(data, err)
+    if not data.settled then
+        data.settled = true
+        data.promise:reject(err)
     end
+end
+
+local function publish_request(data)
+    if data.settled or not data.template_done or not data.completion_requested then return end
+    local session, name = data.session, data.name
+    local state = publications[session]
+    if state and state.datasets[name] == data.token then
+        local revision = (session.dataset_revision_lookup[name] or 0) + 1
+        session.datasets[name] = data.dataset
+        session.dataset_revision_lookup[name] = revision
+        session.dataset_template_hash_lookup[name] = data.cache_key
+    end
+    data.settled = true
+    data.promise:resolve({data.dataset, false})
+end
+
+local function finish_request(data)
+    local ok, err = pcall(publish_request, data)
+    if not ok then reject_request(data, err) end
+end
+
+-- Templates must return their asynchronous chain or handle its errors themselves.
+-- Explicit complete_dataset remains the success signal, including for nil-returning templates.
+dataset_manager.generate_dataset = function(session, template, force)
+    local name = template.name
+    local state = publication_state(session)
+    local token = {}
+    state.datasets[name] = token
+    local cache_key = not force and dataset_cache_key(template) or nil
+    if cache_key and matches_dataset_cache(session, name, cache_key) then
+        return PDI.promise.resolved({session.datasets[name], true})
+    end
+    local promise = PDI.promise:new()
+    local data = new_request(session, template, force, promise, token)
+    data.cache_key = cache_key
+    PDI.promise.resolved():next(function()
+        return template.dataset_function(data)
+    end):next(function()
+        data.template_done = true
+        finish_request(data)
+    end, function(err)
+        reject_request(data, err)
+    end)
+    return promise
 end
 
 --Dataset creation helper functions, these functions are available to the dataset creation functions--
 
 --Function that need to be called by the dataset creation function to resolve the promise--
 dataset_manager.dataset_complete = function(self)
-    local dataset_name = self.name
-    local dataset_template = dataset_manager.registered_datasets[dataset_name]
-    local dataset_template_hash = dataset_template.hash
+    if self.completion_requested then return end
+    self.completion_requested = true
+    finish_request(self)
+end
 
-    if force_dataset_generation then
-        PDI.data.session_data.dataset_template_hash_lookup[dataset_name] = nil
-        force_dataset_generation = nil
-    else
-        PDI.data.session_data.dataset_template_hash_lookup[dataset_name] = dataset_template_hash
-    end
-
-    PDI.data.session_data.datasets[dataset_name] = self.dataset
-    self.promise:resolve({self.dataset, false})
-    PDI.debug("generate_dataset","end")
+local function managed(self, promise)
+    promise:catch(function(err) reject_request(self, err) end)
+    return promise
 end
 
 --Function to append the dataset with a datasource, returns a promise, uses coroutines--
 dataset_manager.append_dataset = function(self, datasource_name)
     if next(self.dataset) == nil then
-        return PDI.coroutine_manager.new(clone_datasource_coroutine, self, datasource_name)
+        return managed(self, PDI.coroutine_manager.new(clone_datasource_coroutine, self, datasource_name))
     else
-        return PDI.coroutine_manager.new(append_datasource_coroutine, self, datasource_name)
+        return managed(self, PDI.coroutine_manager.new(append_datasource_coroutine, self, datasource_name))
     end
 end
 
 --Function to iterate over the dataset, returns a promise, uses coroutines--
 dataset_manager.iterate_dataset = function(self, calculation_function)
-    return PDI.coroutine_manager.new(iterate_dataset_coroutine, self, calculation_function)
+    return managed(self, PDI.coroutine_manager.new(iterate_dataset_coroutine, self, calculation_function))
 end
 
 --Function to iterate over a datasource, returns a promise, uses coroutines--
 dataset_manager.iterate_datasource = function(self, data_source_name, calculation_function)
-    local dataset_template = dataset_manager.get_dataset_template(self.name)
-    local required_datasources = dataset_template.required_datasources
+    local required_datasources = self.template.required_datasources
     local has_datasource_required = false
     for _, required_datasource_name in ipairs(required_datasources) do
         if required_datasource_name == data_source_name then
@@ -439,19 +448,13 @@ dataset_manager.iterate_datasource = function(self, data_source_name, calculatio
         return
     end
     
-    local datasource = PDI.data.session_data.datasources[data_source_name]
-    return PDI.coroutine_manager.new(iterate_datasource_coroutine, self, datasource, calculation_function)
+    local datasource = self.datasources[data_source_name]
+    return managed(self, PDI.coroutine_manager.new(iterate_datasource_coroutine, self, datasource, calculation_function))
 end
-
---Function to iterate over a datasource, returns a promise, uses coroutines--
--- dataset_manager.iterate_lookup = function(self, lookup_name, calculation_function)  
---     local lookup = PDI.data.session_data.datasources[lookup_name]
---     return PDI.coroutine_manager.new(iterate_datasource_coroutine, self, lookup, calculation_function)
--- end
 
 --Function to sort the dataset, returns a promise, uses coroutines--
 dataset_manager.sort_dataset = function(self, sort_function)
-    return PDI.coroutine_manager.new(sort_dataset_coroutine, self, sort_function)
+    return managed(self, PDI.coroutine_manager.new(sort_dataset_coroutine, self, sort_function))
 end
 
 --Array with the functions that will be made available to the dataset creation functions--
@@ -459,7 +462,6 @@ function_set = {
     append_dataset = dataset_manager.append_dataset,
     iterate_dataset = dataset_manager.iterate_dataset,
     iterate_datasource = dataset_manager.iterate_datasource,
-    --iterate_lookup = dataset_manager.iterate_lookup,
     sort_dataset = dataset_manager.sort_dataset,
     complete_dataset = dataset_manager.dataset_complete,
 }

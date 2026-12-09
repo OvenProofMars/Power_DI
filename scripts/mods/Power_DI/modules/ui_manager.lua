@@ -14,6 +14,7 @@ local ScriptWorld = require("scripts/foundation/utilities/script_world")
 local PlayerInfo = require("scripts/managers/data_service/services/social/player_info")
 
 local circumstance_templates = require("scripts/settings/circumstance/circumstance_templates")
+local danger_levels = require("scripts/settings/difficulty/danger_settings").danger_levels
 local ScrollbarPassTemplates = require("scripts/ui/pass_templates/scrollbar_pass_templates")
 local DropdownPassTemplates = require("scripts/ui/pass_templates/dropdown_pass_templates")
 local TextInputPassTemplates = require("scripts/ui/pass_templates/text_input_pass_templates")
@@ -27,6 +28,17 @@ local input_service = input_manager and input_manager:get_input_service("View")
 local UIManager = Managers.ui
 local PDI, render_settings, sizes, packages_loaded, main_view_instance, selected_session_id, load_session, loaded_session, delete_session, selected_report_id, load_report, loaded_report, user_reports, loading, load_edit, edit_mode_cache, error_message, in_game, focussed_hotspot, localize, delete_animation_progress, active_scenegraph
 local force_report_generation = false
+local view_stamp, load_stamp, report_stamp = 0, 0, 0
+local deletion_pending = false
+local session_discard_widget, session_discard_remaining
+
+local function display_error(err)
+    if type(err) == "table" then
+        local message = err.error or err.message or tostring(err)
+        return tostring(message) .. (err.stacktrace and "\n\n" .. tostring(err.stacktrace) or "")
+    end
+    return tostring(err)
+end
 
 local ui_manager = {}
 
@@ -1004,6 +1016,7 @@ local function generate_scenegraph (scenegraph_name, widgets, widgets_by_name)
         },
     }
     local session_item_size = get_block_size(6,2,1,sizes.scrollbar_width)
+    local session_info_top = session_item_size[1] * (344/483) + 5
     scenegraph_templates.sessions = {
         screen = {
             scale = "aspect_ratio",
@@ -1148,8 +1161,8 @@ local function generate_scenegraph (scenegraph_name, widgets, widgets_by_name)
             parent = "sessions_item_inner",
             vertical_alignment = "top",
             horizontal_alignment = "left",
-            size = {session_item_size[1]-20,session_item_size[2] - session_item_size[1]*(194/483) - 20},
-            position = {10,session_item_size[1]*(344/483)+5,0}
+            size = {session_item_size[1]-20, session_item_size[2]-session_info_top-20},
+            position = {10,session_info_top,0}
         },
     }
     local report_item_size = sizes.report_item_size
@@ -2295,11 +2308,22 @@ local function generate_scenegraph (scenegraph_name, widgets, widgets_by_name)
     }
     return scenegraph
 end
+local function cancel_session_discard()
+    if session_discard_widget then
+        session_discard_widget.content.deleting_active = nil
+        session_discard_widget.style.timer_background.visible = false
+        session_discard_widget, session_discard_remaining = nil, nil
+    end
+end
+
 --Function to destroy a scenegraph
 local function destroy_scenegraph(scenegraph_name)
     local scenegraph_settings = scenegraphs_data[scenegraph_name]
     if not scenegraph_settings then
         return
+    end
+    if scenegraph_name == "sessions" then
+        cancel_session_discard()
     end
     local scenegraph = scenegraph_settings.scenegraph
     for _, renderer_name in ipairs(renderer_order) do
@@ -2310,6 +2334,13 @@ local function destroy_scenegraph(scenegraph_name)
 end
 --Function to facilitate transitions between UI components
 local function destroy_scenegraphs_for_transition_to(scenegraph_name)
+    if active_scenegraph == "reports" and scenegraph_name ~= "reports" then
+        report_stamp = report_stamp + 1
+        loading = false
+        if scenegraph_name == "edit_report_settings" then
+            load_stamp = load_stamp + 1
+        end
+    end
     local scenegraph_array_lookup = {}
     scenegraph_array_lookup.reports = {"sessions", "edit_report_settings", "edit_pivot_table"}
     scenegraph_array_lookup.sessions = {"reports", "report_rows_order", "pivot_table"}
@@ -2584,106 +2615,113 @@ end
 local function handle_changes()
     if load_session then
         load_session = false
-        if loaded_session and loaded_session.info.session_id == selected_session_id then
+        local id = selected_session_id
+        if not id then
+            return
+        end
+        if loaded_session and loaded_session.info.session_id == id then
             ui_manager.setup_reports()
             return
         end
 
-        loaded_session = nil
-        loaded_report = nil
-        error_message = nil
-
-        PDI.session_manager.load_session(selected_session_id)
-        :next(
-            function(data)
-                loaded_session = data
-                if active_scenegraph == "sessions" then
-                    ui_manager.setup_reports()
-                end
-            end,
-            function(err)
-                PDI.debug("handle_changes_load_session", err)
+        load_stamp = load_stamp + 1
+        report_stamp = report_stamp + 1
+        local view, request = view_stamp, load_stamp
+        loaded_session, loaded_report, error_message = nil, nil, nil
+        loading = true
+        PDI.session_manager.load_session(id):next(function(session)
+            if view ~= view_stamp or request ~= load_stamp or id ~= selected_session_id then
+                return
             end
-        )
+            loaded_session = session
+            loading = false
+            if active_scenegraph == "sessions" or active_scenegraph == "reports" then
+                ui_manager.setup_reports()
+            end
+        end, function(err)
+            if view ~= view_stamp or request ~= load_stamp or id ~= selected_session_id then
+                return
+            end
+            PDI.debug("handle_changes_load_session", err)
+            loading = false
+            if active_scenegraph == "sessions" then
+                ui_manager.setup_reports()
+            end
+            error_message = err
+        end)
     elseif delete_session then
+        local id, position = delete_session.id, delete_session.position
         delete_session = nil
-        loaded_session = nil
-        local current_selected_session_id = selected_session_id
-
-        local sessions_grid_settings = scenegraphs_data.sessions.grids.sessions
-        local sessions_grid = sessions_grid_settings.grid
-        local selected_grid_index = sessions_grid:selected_grid_index()
-        local sessions_grid_widgets = sessions_grid_settings.widgets
-        table.remove(sessions_grid_widgets, selected_grid_index)
-        for index, widget in ipairs(sessions_grid_widgets) do
-            widget.content.current_grid_index = index
-        end
-        sessions_grid:select_grid_index(selected_grid_index)
-        local new_selected_widget = sessions_grid_widgets[selected_grid_index]
-        selected_session_id = new_selected_widget.content.session_id.text
-        sessions_grid:force_update_list_size()
-
-        local save_data = PDI.data.save_data
-        save_data.sessions[current_selected_session_id] = nil
-        local save_data_sessions_index = save_data.sessions_index
-        local save_data_session_index
-        for index, session_id in ipairs(save_data_sessions_index) do
-            if session_id == current_selected_session_id then
-                save_data_session_index = index
-                break
+        local view = view_stamp
+        deletion_pending = true
+        PDI.session_manager.delete_session(id):next(function()
+            deletion_pending = false
+            if view ~= view_stamp then
+                return
             end
-        end
-        if save_data_session_index then
-            table.remove(save_data_sessions_index, save_data_session_index)
-        end
-        PDI.save_manager.save("save_data", save_data)
-        :next(
-            function()
-                load_session = true
+            if selected_session_id == id then
+                load_stamp = load_stamp + 1
+                report_stamp = report_stamp + 1
+                loaded_session, loaded_report = nil, nil
+                local index = PDI.data.save_data.sessions_index
+                local next_position = math.min(position, #index)
+                selected_session_id = next_position > 0 and index[#index - next_position + 1] or nil
+                load_session = selected_session_id ~= nil
             end
-        )
+            if active_scenegraph == "sessions" then
+                local pending_load = load_session
+                ui_manager.setup_sessions()
+                load_session = pending_load
+            end
+        end, function(err)
+            deletion_pending = false
+            if view == view_stamp then
+                error_message = err
+            end
+        end)
     elseif load_report then
-        if not loaded_session then
+        if not loaded_session or not selected_report_id then
+            load_report = false
             return
         end
         load_report = false
         loaded_report = nil
         destroy_scenegraph("pivot_table")
         loading = true
-        local temp_report_template = generate_temp_report_template()
+        error_message = nil
+        report_stamp = report_stamp + 1
+        local view, request = view_stamp, report_stamp
+        local session, id, report_id = loaded_session, selected_session_id, selected_report_id
+        local template = generate_temp_report_template()
         local force = force_report_generation or in_game
-        PDI.report_manager.generate_report(temp_report_template, force)
-        :next(
-            function(data)
-                local report = data[1]
-                local hash_check = data[2]
-
-                loaded_report = report
-
-                if hash_check or selected_session_id == "local" then
-                    return PDI.promise.resolved()
-                end
-                return PDI.session_manager.save_session()
-            end,
-            function(err)
-                PDI.debug("handle_changes_load_report_1", err)
+        local function current()
+            return view == view_stamp and request == report_stamp and active_scenegraph == "reports"
+                and selected_session_id == id and selected_report_id == report_id and loaded_session == session
+        end
+        PDI.report_manager.generate_report(session, template, force):next(function(data)
+            if not current() then
+                return
+            end
+            local report, cache_hit = data[1], data[2]
+            loaded_report = report
+            ui_manager.setup_pivot_table(session)
+            loading = false
+            local owner = PDI.data.session_data
+            local recording_same_id = owner and owner.info.session_id == id and PDI.session_manager.is_recording(owner)
+            if not cache_hit and id ~= "local" and session.reports[template.id] == report
+                and PDI.data.save_data.sessions[id] and not recording_same_id then
+                PDI.session_manager.save_session(session):catch(function(err)
+                    if current() then
+                        error_message = err
+                    end
+                end)
+            end
+        end):catch(function(err)
+            if current() then
+                PDI.debug("handle_changes_load_report", err)
                 error_message = err
                 loading = false
             end
-        )
-        :next(
-            function()
-                if active_scenegraph ~= "reports" then
-                    return
-                end
-                ui_manager.setup_pivot_table()
-                loading = false
-            end
-        )
-        :catch(function(err) 
-            PDI.debug("handle_changes_load_report_2", err) 
-            error_message = err
-            loading = false
         end)
     elseif load_edit then
         edit_mode_cache = {}
@@ -2912,7 +2950,12 @@ local function handle_edit_mode()
 
         local data_filter_input_widget = scenegraph_settings.widgets_by_name.data_filter_input
         local data_filter_string = data_filter_input_widget.content.input_text
-        report_template.filters[1] = data_filter_string
+        if edit_mode_cache.template and data_filter_string == edit_mode_cache.original_filter_text then
+            report_template.filters = PDI.utilities.safe_clone(edit_mode_cache.template.filters or {})
+            report_template.filter_function_string = edit_mode_cache.template.filter_function_string
+        elseif data_filter_string and data_filter_string ~= "" then
+            report_template.filters[1] = data_filter_string
+        end
 
         return report_template
     end
@@ -3221,12 +3264,88 @@ ui_manager.update = function(dt, t)
     check_back_pressed()
     handle_changes()
     handle_edit_mode()
+    if active_scenegraph == "sessions" and not deletion_pending and not session_discard_widget then
+        local scene = scenegraphs_data.sessions
+        if scene.headers ~= PDI.data.save_data.sessions or scene.date_format ~= date_format then
+            local pending_load = load_session
+            local scroll = scene.grids.sessions.grid:scrollbar_progress()
+            ui_manager.setup_sessions()
+            scenegraphs_data.sessions.grids.sessions.grid:set_scrollbar_progress(scroll)
+            load_session = pending_load
+        end
+    end
     update_grids(dt, t)
     
     if delete_animation_progress then
         delete_animation_progress = delete_animation_progress - dt
     end
+    if session_discard_widget then
+        session_discard_remaining = session_discard_remaining - dt
+    end
 end
+
+local function is_session_card_hovered(widget)
+    local hotspot = widget.content.hotspot
+    return widget.visible and hotspot.is_hover and hotspot.cursor_hover
+end
+
+local function update_session_discard(scene)
+    if delete_session or deletion_pending then
+        return
+    end
+
+    local pressed = input_service:get("hotkey_item_discard_pressed")
+    local held = input_service:get("hotkey_item_discard")
+    if not held then
+        cancel_session_discard()
+        return
+    end
+    if not pressed and not session_discard_widget then
+        return
+    end
+
+    -- A partially clipped card can still report hotspot hover outside the list.
+    local cursor = input_service:get("cursor")
+    if not cursor then
+        cancel_session_discard()
+        return
+    end
+    local viewport = scene.scenegraph.workspace_inner
+    local origin, size = viewport.world_position, viewport.size
+    local inverse_scale = render_settings.inverse_scale
+    local x, y = cursor[1] * inverse_scale, cursor[2] * inverse_scale
+    if x < origin[1] or x > origin[1] + size[1] or y < origin[2] or y > origin[2] + size[2] then
+        cancel_session_discard()
+        return
+    end
+
+    if pressed then
+        cancel_session_discard()
+        for _, widget in ipairs(scene.grids.sessions.widgets) do
+            if is_session_card_hovered(widget) then
+                session_discard_widget, session_discard_remaining = widget, 1
+                widget.content.deleting_active = true
+                local timer = widget.style.timer_background
+                timer.size_addition[1] = timer.default_size_addition[1]
+                timer.visible = true
+                return
+            end
+        end
+        return
+    end
+
+    local widget = session_discard_widget
+    if not is_session_card_hovered(widget) then
+        cancel_session_discard()
+    elseif session_discard_remaining <= 0 then
+        delete_session = {id = widget.name, position = widget.content.current_grid_index}
+        cancel_session_discard()
+    else
+        local timer = widget.style.timer_background
+        timer.size_addition[1] = timer.default_size_addition[1] * session_discard_remaining
+    end
+end
+
 --Function to draw all widgets
 ui_manager.draw_widgets = function(dt, t)
     if not main_view_instance or not packages_loaded then
@@ -3250,6 +3369,9 @@ ui_manager.draw_widgets = function(dt, t)
             end
         end
     end
+    if active_scenegraph == "sessions" then
+        update_session_discard(scenegraphs_data.sessions)
+    end
 end
 --Function to check if it's possible to open the view
 local function restricted_views_check()
@@ -3265,13 +3387,21 @@ local function restricted_views_check()
     end
     return true
 end
---Function to toggle the view
+--Open is idempotent; toggle is reserved for manual input.
+ui_manager.open_view = function()
+    if not PDI.bootstrap_complete or UIManager:view_instance("pdi_main_view") then
+        return
+    end
+    if restricted_views_check() and not UIManager:chat_using_input() then
+        set_render_settings()
+        Managers.ui:open_view("pdi_main_view", nil,nil,nil,nil, PDI)
+    end
+end
 ui_manager.toggle_view = function()
-    set_render_settings()
     if UIManager:view_instance("pdi_main_view") then
         Managers.ui:close_view("pdi_main_view")
-    elseif restricted_views_check() and not UIManager:chat_using_input() then
-        Managers.ui:open_view("pdi_main_view", nil,nil,nil,nil, PDI)
+    else
+        ui_manager.open_view()
     end
 end
 --Function to toggle force report generation, avoiding cache
@@ -3282,6 +3412,7 @@ ui_manager.toggle_force_report_generation = function()
 end
 --Function to handle starting the UI
 ui_manager.open_ui = function(instance)
+    view_stamp = view_stamp + 1
     create_renderers()
     create_background_renderer()
     in_game = PDI.utilities.in_game()
@@ -3293,23 +3424,29 @@ ui_manager.open_ui = function(instance)
     loaded_session = session
     selected_session_id = session.info.session_id
 
+    ui_manager.setup_main_window()
+    ui_manager.setup_reports()
     if selected_session_id == "local" and not in_game then
         local sessions_index = PDI.data.save_data.sessions_index
         local most_recent_session_id = sessions_index[#sessions_index]
         if most_recent_session_id then
             selected_session_id = most_recent_session_id
             load_session = true
-            return
         end
     end
-
-    ui_manager.setup_main_window()
-    ui_manager.setup_reports()
 end
 --Function to handle closing the UI
 ui_manager.close_ui = function()
+    view_stamp = view_stamp + 1
+    load_stamp = load_stamp + 1
+    report_stamp = report_stamp + 1
+    load_session, load_report, delete_session, load_edit = false, false, nil, nil
+    loaded_session, loaded_report, edit_mode_cache, error_message = nil, nil, nil, nil
+    loading, focussed_hotspot, delete_animation_progress = false, nil, nil
+    cancel_session_discard()
     active_scenegraph = nil
     main_view_instance = nil
+    scenegraphs_data = {}
     destroy_all_widgets()
     destroy_renderers()
     destroy_background_renderer()
@@ -3679,10 +3816,72 @@ ui_manager.setup_main_window = function()
 
     set_main_view_animations()
 end
+local mission_category_labels = {
+    story = "loc_player_journey_campaign",
+    maelstrom = "loc_mission_board_maelstrom_header",
+    event = "loc_mission_board_mission_category_event",
+    horde = "loc_horde_title",
+}
+
+local function session_category(session, fallback)
+    local mission_data = session.mission_data
+    local category = mission_data and mission_data.category
+    if category == "auric" then
+        return mod:localize("mloc_session_auric")
+    end
+    local category_label = mission_category_labels[category]
+    if category_label then
+        return Localize(category_label)
+    end
+    if type(category) == "string" and category ~= "" and category ~= "undefined"
+        and category ~= "common" and category ~= "standard" then
+        return localize(category)
+    end
+
+    -- The initial challenge alone cannot distinguish Damnation from Auric.
+    local challenge, resistance = session.difficulty, session.resistance
+    if (challenge == nil or resistance == nil) and mission_data then
+        challenge, resistance = mission_data.challenge, mission_data.resistance
+    end
+    for _, danger in ipairs(danger_levels) do
+        if challenge == danger.challenge and resistance == danger.resistance then
+            return mod:localize(danger.is_auric and "mloc_session_auric" or "mloc_session_standard")
+        end
+    end
+    if category == "common" or category == "standard" then
+        return mod:localize("mloc_session_standard")
+    end
+    return fallback
+end
+
+local function session_details_text(session)
+    local n_a = mod:localize("mloc_n_a")
+    local start_time, end_time = session.start_time, session.end_time
+    local has_start = type(start_time) == "number"
+    local duration = n_a
+    if has_start and type(end_time) == "number" and end_time >= start_time then
+        local elapsed = math.floor(end_time - start_time)
+        duration = string.format("%02d:%02d:%02d", math.floor(elapsed / 3600), math.floor(elapsed / 60) % 60, elapsed % 60)
+    end
+    local outcomes = {won = "mloc_session_won", lost = "mloc_session_lost"}
+    local outcome = outcomes[session.outcome] or outcomes[session.status]
+
+    return table.concat({
+        mod:localize("mloc_session_category") .. session_category(session, n_a),
+        mod:localize("mloc_session_date") .. (has_start and os.date(date_format, start_time) or n_a),
+        mod:localize("mloc_session_start_time") .. (has_start and os.date("%X", start_time) or n_a),
+        mod:localize("mloc_session_duration") .. duration,
+        mod:localize("mloc_session_outcome") .. (outcome and mod:localize(outcome) or n_a),
+        mod:localize("mloc_session_resumed") .. (session.resumed == nil and n_a
+            or mod:localize(session.resumed and "mloc_true" or "mloc_false")),
+    }, "\n")
+end
+
 --Function that sets up the sessions component
 ui_manager.setup_sessions = function()
     local scenegraph_name = "sessions"
     destroy_scenegraphs_for_transition_to(scenegraph_name)
+    destroy_scenegraph(scenegraph_name)
 
     local function report_type_logic_function(pass, ui_renderer, ui_style, content, position, size)
         if active_scenegraph ~= "sessions" then
@@ -3854,49 +4053,6 @@ ui_manager.setup_sessions = function()
 
     local item_size = get_block_size(6,2,1,sizes.scrollbar_width,sizes.header_2_height)
 
-    local function delete_session_logic(pass, ui_renderer, ui_style, content, position, size)
-        if delete_session then
-            return
-        end
-        local grid = content.grid
-        local selected_grid_index = grid:selected_grid_index()
-        local current_grid_index = content.current_grid_index
-
-        if selected_grid_index ~= current_grid_index then
-            return
-        end
-
-        local discard_button_pressed = input_service:get("hotkey_item_discard_pressed") 
-        local discard_button_held = input_service:get("hotkey_item_discard")
-
-        local animation_time = 1
-        local timer_background_style = ui_style.parent.timer_background
-        local default_size_addition_x = timer_background_style.default_size_addition[1]
-
-        if discard_button_pressed then
-            content.deleting_active = true
-            delete_animation_progress = animation_time
-            timer_background_style.size_addition[1] = default_size_addition_x
-            timer_background_style.visible = true
-        end
-
-        if content.deleting_active and discard_button_held then
-            if delete_animation_progress <= 0 then
-                delete_animation_progress = nil
-                content.is_active = false
-                delete_session = true
-                return
-            end
-
-            local size_addition_multiplier = delete_animation_progress /  animation_time
-            timer_background_style.size_addition[1] = default_size_addition_x * size_addition_multiplier
-        else
-            delete_animation_progress = nil
-            content.deleting_active = nil
-            timer_background_style.visible = false
-        end
-    end
-
     local function delete_session_terminal_green_change_function (content, style)
         local content = content.parent or content
         local default_font_size = style.default_font_size
@@ -3915,7 +4071,8 @@ ui_manager.setup_sessions = function()
 
     local session_item_size = scenegraph.sessions_item_inner.size
 
-    local function get_item_template()
+    local function get_item_template(session)
+        local difficulty = session.difficulty or 0
         local item_template = {
             passes = {
                 {   value_id = "location_image",
@@ -4082,7 +4239,7 @@ ui_manager.setup_sessions = function()
                 {   content_id = "difficulty_bar_1",
                     value_id = "material_name",
                     value = "content/ui/materials/frames/line_light",
-                    pass_type = "texture",
+                    pass_type = difficulty >= 1 and "rect" or "texture",
                     style_id = "difficulty_bar_1",           
                     style = {
                         scale_to_material = true,
@@ -4097,7 +4254,7 @@ ui_manager.setup_sessions = function()
                 {   content_id = "difficulty_bar_2",
                     value_id = "material_name",
                     value = "content/ui/materials/frames/line_light",
-                    pass_type = "texture",
+                    pass_type = difficulty >= 2 and "rect" or "texture",
                     style_id = "difficulty_bar_2",           
                     style = {
                         scale_to_material = true,
@@ -4113,7 +4270,7 @@ ui_manager.setup_sessions = function()
                 {   content_id = "difficulty_bar_3",
                     value_id = "material_name",
                     value = "content/ui/materials/frames/line_light",
-                    pass_type = "texture",
+                    pass_type = difficulty >= 3 and "rect" or "texture",
                     style_id = "difficulty_bar_3",           
                     style = {
                         scale_to_material = true,
@@ -4129,7 +4286,7 @@ ui_manager.setup_sessions = function()
                 {   content_id = "difficulty_bar_4",
                     value_id = "material_name",
                     value = "content/ui/materials/frames/line_light",
-                    pass_type = "texture",
+                    pass_type = difficulty >= 4 and "rect" or "texture",
                     style_id = "difficulty_bar_4",           
                     style = {
                         scale_to_material = true,
@@ -4145,7 +4302,7 @@ ui_manager.setup_sessions = function()
                 {   content_id = "difficulty_bar_5",
                     value_id = "material_name",
                     value = "content/ui/materials/frames/line_light",
-                    pass_type = "texture",
+                    pass_type = difficulty >= 5 and "rect" or "texture",
                     style_id = "difficulty_bar_5",           
                     style = {
                         scale_to_material = true,
@@ -4160,11 +4317,10 @@ ui_manager.setup_sessions = function()
                 },
                 {   content_id = "session_info",
                     value_id = "text",
-                    value = "temp",
+                    value = session_details_text(session),
                     pass_type = "text",
                     style_id = "session_info",
                     style = {
-                        line_spacing = 0.9,
                         text_vertical_alignment = "top",
                         text_horizontal_alignment = "left",
                         font_type = font_type,
@@ -4244,10 +4400,6 @@ ui_manager.setup_sessions = function()
                         visible = false
                     },
                 },
-                {   value_id = "delete_session_logic",
-                    pass_type = "logic",
-                    value = delete_session_logic
-                },
             },
             scenegraph_id = "sessions_item_inner",
         }
@@ -4256,6 +4408,9 @@ ui_manager.setup_sessions = function()
 
     local sessions_index = PDI.data.save_data.sessions_index
     local sessions_data = PDI.data.save_data.sessions
+    local scene = scenegraphs_data[scenegraph_name]
+    scene.headers = sessions_data
+    scene.date_format = date_format
 
     local widget_templates = {}
     local widget_lookup = {}
@@ -4265,14 +4420,15 @@ ui_manager.setup_sessions = function()
         local session_id = sessions_index[i]
         local session = sessions_data[session_id]
         if session then
-            session = PDI.utilities.safe_clone(session)
-            local item_template = get_item_template()
+            local item_template = get_item_template(session)
 
-            local texture_big = string.gsub(session.mission.texture_big,"content/ui/textures/pj_missions/", "content/ui/textures/missions/")
-
-            item_template.passes[1].style.material_values.texture_map  = texture_big
-            local mission_name = Localize(session.mission.mission_name)
-            item_template.passes[5].value = mission_name
+            local mission = session.mission
+            if mission and mission.texture_big then
+                item_template.passes[1].style.material_values.texture_map =
+                    string.gsub(mission.texture_big, "content/ui/textures/pj_missions/", "content/ui/textures/missions/")
+            end
+            item_template.passes[5].value = mission and mission.mission_name and Localize(mission.mission_name)
+                or mod:localize("mloc_n_a")
             item_template.passes[5].style.font_size = font_size * 0.9
             item_template.passes[5].style.default_font_size = font_size * 0.9
         
@@ -4293,46 +4449,6 @@ ui_manager.setup_sessions = function()
                     item_template.passes[10].value = icon
                 end
             end
-            
-            for i = 1, session.difficulty, 1 do
-                local pass_index = 11+i
-                local pass_template = item_template.passes[pass_index]
-                pass_template.pass_type = "rect"
-            end
-
-            local session_info_text = ""
-
-            local mission_category = session.mission_data and session.mission_data.category
-            if mission_category then
-                mission_category = mod:localize("mloc_session_auric")
-            else
-                mission_category = mod:localize("mloc_session_standard")
-            end
-            local n_a = mod:localize("mloc_n_a")
-            local start_time_epoch = session.start_time
-            local end_time_epoch = session.end_time
-            local date = start_time_epoch and os.date(date_format, start_time_epoch) or n_a
-            local start_time = start_time_epoch and os.date("%X", start_time_epoch)
-            local duration = start_time_epoch and end_time_epoch and os.date("!%X", end_time_epoch - start_time_epoch) or n_a
-
-            local outcome_lookup = {
-                won = mod:localize("mloc_session_won"),
-                lost = mod:localize("mloc_session_lost")
-            }
-
-            local outcome = outcome_lookup[session.outcome] or n_a
-            local resumed = session.resumed and mod:localize("mloc_true") or mod:localize("mloc_false")
-            
-            local nl = "\n\n"
-            session_info_text = mod:localize("mloc_session_category")..mission_category..nl
-            session_info_text = session_info_text..mod:localize("mloc_session_date")..date..nl
-            session_info_text = session_info_text..mod:localize("mloc_session_start_time")..start_time..nl
-            session_info_text = session_info_text..mod:localize("mloc_session_duration")..duration..nl
-            session_info_text = session_info_text..mod:localize("mloc_session_outcome")..outcome..nl
-            session_info_text = session_info_text..mod:localize("mloc_session_resumed")..resumed..nl
-
-            item_template.passes[17].value = session_info_text
-
             item_template.passes[19].value = session_id
 
             local session_on_clicked_callback = function()
@@ -4340,11 +4456,15 @@ ui_manager.setup_sessions = function()
                     local grid = scenegraphs_data.sessions.grids.sessions.grid
                     local scroll_percentage = grid:get_scrollbar_percentage_by_index(widget_index)
                     grid:select_grid_index(widget_index, scroll_percentage, true)
+                elseif not loaded_session then
+                    load_session = true
                 end
             end
 
             local session_selected_callback = function()
                 if session_id ~= selected_session_id then
+                    load_stamp = load_stamp + 1
+                    report_stamp = report_stamp + 1
                     selected_session_id = session_id
                     load_session = true
                 end
@@ -4372,13 +4492,14 @@ ui_manager.setup_sessions = function()
     for index, widget in ipairs(widgets) do
         widget.content.size = scenegraph.sessions_item_inner.size
         widget.content.current_grid_index = index
-        widget.content.grid = grid
     end
 
     local widget_index = widget_lookup[selected_session_id]
 
-    local scroll_percentage = grid:get_scrollbar_percentage_by_index(widget_index)
-    grid:select_grid_index(widget_index, scroll_percentage, true)
+    if widget_index then
+        local scroll_percentage = grid:get_scrollbar_percentage_by_index(widget_index)
+        grid:select_grid_index(widget_index, scroll_percentage, true)
+    end
 end
 --Function that sets up the reports component
 ui_manager.setup_reports = function()
@@ -4388,8 +4509,7 @@ ui_manager.setup_reports = function()
 
     local function error_message_change_function(content,style)
         if error_message then
-            loading = false
-            content.text = "error:\n\t"..tostring(error_message.error).."\n\n"..tostring(error_message.stacktrace)
+            content.text = "error:\n\t"..display_error(error_message)
         else
             content.text = ""
         end
@@ -4826,6 +4946,7 @@ ui_manager.setup_reports = function()
     
     local function select_report(widget_index, report_id)
         if report_id == selected_report_id then
+            if not loading and not loaded_report then load_report = true end
             return
         end
         local grid = scenegraphs_data.reports.grids.reports.grid
@@ -4839,6 +4960,7 @@ ui_manager.setup_reports = function()
 
         set_report_title(report_id)
 
+        report_stamp = report_stamp + 1
         selected_report_id = report_id
         
         ui_manager.setup_report_rows_order()
@@ -5084,6 +5206,7 @@ ui_manager.setup_report_rows_order = function()
 
         if left_released and content.drag_active then
             grid:force_update_list_size()
+            report_stamp = report_stamp + 1
             load_report = true
             return
         end
@@ -5094,6 +5217,7 @@ ui_manager.setup_report_rows_order = function()
         local cursor = input_service:get("cursor")
 
         if on_pressed then
+            report_stamp = report_stamp + 1
             content.cursor_start = Vector3.to_array(cursor)
             content.widget_start = table.clone(widget.offset)
         end
@@ -5145,7 +5269,7 @@ ui_manager.setup_report_rows_order = function()
     end
 end
 --Function that sets up the pivot table component
-ui_manager.setup_pivot_table = function()
+ui_manager.setup_pivot_table = function(session)
     local scenegraph_name = "pivot_table"
     destroy_scenegraph("pivot_table")
     local widget_templates = {  
@@ -5402,7 +5526,7 @@ ui_manager.setup_pivot_table = function()
             if not type(is_player_column) then
                 is_player_column = true
             end
-            local player_profiles = PDI.data.session_data.datasources.PlayerProfiles
+            local player_profiles = session.datasources.PlayerProfiles or {}
             for player_unit_uuid, profile in pairs(player_profiles) do
                 if profile.character_id == column_name then
                     player_profile = PDI.utilities.safe_clone(profile)
@@ -7755,7 +7879,14 @@ ui_manager.setup_edit_pivot_table = function()
     
         local data_filter_input_widget = scenegraphs_data.edit_pivot_table.widgets_by_name.data_filter_input
         local data_filter_input_widget_content = data_filter_input_widget.content
-        local filter_string = template.filters[1] or ""
+        local predicates = {}
+        for _, predicate in ipairs(template.filters or {}) do
+            if predicate ~= "" then
+                predicates[#predicates + 1] = "(" .. predicate .. "\n)"
+            end
+        end
+        local filter_string = table.concat(predicates, " and\n")
+        edit_mode_cache.original_filter_text = filter_string
         local new_caret_position = Utf8.string_length(filter_string)+1
         data_filter_input_widget_content.input_text = filter_string
         data_filter_input_widget_content.caret_position = new_caret_position

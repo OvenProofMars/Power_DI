@@ -8,8 +8,8 @@ local attack_reports = function(data)
     local PlayerProfiles = {}
     local minion_categories = data.lookup_proxies.minion_categories
     local damage_categories = data.lookup_proxies.damage_categories
-    local is_local_session = mod.get_loaded_session_id() == "local"
-    data:append_dataset("AttackReportManager")
+    local is_local_session = data.session_id == "local"
+    return data:append_dataset("AttackReportManager")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -91,7 +91,7 @@ local attack_reports = function(data)
                     end
                     
                     local damage_profile_name = v.damage_profile_name
-                    v.damage_category = damage_profile_name and damage_categories[damage_profile_name]
+                    v.damage_category = damage_profile_name and (damage_categories[damage_profile_name] or "mloc_7_other_damage")
                     v.critical_hit = v.is_critical_strike and 1 or 0
                     v.is_critical_strike = nil
                     v.weakspot_hit = v.hit_weakspot and 1 or 0
@@ -117,7 +117,7 @@ end
 local player_status = function(data)
     local PlayerProfiles = {}
     local player_state_categories = data.lookup_proxies.player_state_categories
-    data:append_dataset("PlayerUnitStatus")
+    return data:append_dataset("PlayerUnitStatus")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -154,7 +154,7 @@ end
 local player_interactions = function(data)
     local PlayerProfiles = {}
     local UnitSpawnerManager = data.datasource_proxies.UnitSpawnerManager
-    data:append_dataset("InteracteeSystem")
+    return data:append_dataset("InteracteeSystem")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -207,7 +207,7 @@ local tagging = function(data)
     local PlayerProfiles = {}
     local UnitSpawnerManager = data.datasource_proxies.UnitSpawnerManager
     local minion_categories = data.lookup_proxies.minion_categories
-    data:append_dataset("SmartTagSystem")
+    return data:append_dataset("SmartTagSystem")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -278,44 +278,31 @@ end
 
 local player_suppression = function(data)
     local PlayerProfiles = {}
-    data:append_dataset("PlayerUnitMoodExtension")
-    :next(
-        function()
-            return data:iterate_datasource("PlayerProfiles",
-            function(k,v)
-                PlayerProfiles[k] = v
-            end
-        )
-        end
-    )
-    :next(function()
-        return data:iterate_dataset(
-            function(k,v)
-                local player_profile_lookup = PlayerProfiles[v.player_unit_uuid]
-                v.player_name = player_profile_lookup and player_profile_lookup.unit_name
-                v.player = player_profile_lookup and player_profile_lookup.character_id
-                
-                local mood_type = string.gsub(v.mood_type,"_"," ")
-                v.suppression_type = mood_type
+    return data:iterate_datasource("PlayerProfiles", function(k, v)
+        PlayerProfiles[k] = v
+    end):next(function()
+        return data:iterate_datasource("PlayerUnitMoodExtension", function(_, v)
+            if v.mood_type == "suppression_low" or v.mood_type == "suppression_high" then
+                local profile = PlayerProfiles[v.player_unit_uuid]
+                v.player_name = profile and profile.name
+                v.player = profile and profile.character_id
+                v.suppression_type = string.gsub(v.mood_type, "_", " ")
                 v.player_unit_uuid = nil
                 v.player_unit_position = nil
                 v.mood_type = nil
+                table.insert(data.dataset, v)
             end
-        )
-    end
-    )
-    :next(
-        function()
-            data:complete_dataset()
-        end
-    )
+        end)
+    end):next(function()
+        data:complete_dataset()
+    end)
 end
 
 local blocked_attacks = function(data)
     local PlayerProfiles = {}
     local UnitSpawnerManager = data.datasource_proxies.UnitSpawnerManager
     local minion_categories = data.lookup_proxies.minion_categories
-    data:append_dataset("PlayerBlockedAttacks")
+    return data:append_dataset("PlayerBlockedAttacks")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -329,7 +316,7 @@ local blocked_attacks = function(data)
         return data:iterate_dataset(
             function(k,v)
                 local player_profile_lookup = PlayerProfiles[v.player_unit_uuid]
-                v.player_name = player_profile_lookup and player_profile_lookup.unit_name
+                v.player_name = player_profile_lookup and player_profile_lookup.name
                 v.player = player_profile_lookup and player_profile_lookup.character_id
 
                 local enemy_lookup = UnitSpawnerManager[v.attacking_unit_uuid]
@@ -363,7 +350,7 @@ end
 
 local slots = function(data)
     local PlayerProfiles = {}
-    data:append_dataset("VisualLoadoutSystem")
+    return data:append_dataset("VisualLoadoutSystem")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -377,7 +364,7 @@ local slots = function(data)
         return data:iterate_dataset(
             function(k,v)
                 local player_profile_lookup = PlayerProfiles[v.player_unit_uuid]
-                v.player_name = player_profile_lookup and player_profile_lookup.unit_name
+                v.player_name = player_profile_lookup and player_profile_lookup.name
                 v.player = player_profile_lookup and player_profile_lookup.character_id
 
                 local event = v.event
@@ -401,7 +388,7 @@ end
 local player_abilities = function(data)
     local PlayerProfiles = {}
     local player_ability_types_lookup = {combat_ability = "mloc_combat_ability", grenade_ability = "mloc_blitz_ability"}
-    data:append_dataset("PlayerAbilities")
+    return data:append_dataset("PlayerAbilities")
     :next(
         function()
             return data:iterate_datasource("PlayerProfiles",
@@ -415,7 +402,7 @@ local player_abilities = function(data)
         return data:iterate_dataset(
             function(k,v)
                 local player_profile_lookup = PlayerProfiles[v.player_unit_uuid]
-                v.player_name = player_profile_lookup and player_profile_lookup.unit_name
+                v.player_name = player_profile_lookup and player_profile_lookup.name
                 v.player = player_profile_lookup and player_profile_lookup.character_id
 
                 local event_type
@@ -441,184 +428,94 @@ local player_abilities = function(data)
 end
 
 local player_buffs = function(data)
-    local PlayerProfiles = {}
-    local item_slot_names = {"slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3"}
-    local item_types_lookup = {WEAPON_MELEE = "mloc_melee_weapon", WEAPON_RANGED = "mloc_ranged_weapon", GADGET = "mloc_curio"}
-    local player_items = {}
+    local profiles, player_items = {}, {}
+    local slots = {"slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3"}
+    local types = {WEAPON_MELEE = "mloc_melee_weapon", WEAPON_RANGED = "mloc_ranged_weapon", GADGET = "mloc_curio"}
     local master_items = data.lookup_proxies.MasterItems
-
     if not master_items then
-        local items_cache = Managers.backend.interfaces.master_data:items_cache()
-        master_items = items_cache and items_cache:get_cached()
+        local cache = Managers.backend.interfaces.master_data:items_cache()
+        master_items = cache and cache:get_cached()
     end
-    local weapon_trait_templates = data.lookup_proxies.weapon_trait_templates
-    local BuffTemplates = data.lookup_proxies.BuffTemplates
-    local buff_to_talent = data.lookup_proxies.buff_to_talent
-    local buff_templates = data.lookup_proxies.buff_templates
-    data:append_dataset("PlayerBuffExtension")
-    :next(
-        function()
-            return data:iterate_datasource("PlayerProfiles",
-                function(k,v)
-                    PlayerProfiles[k] = v
-
-                    local loadout = v.loadout
-                    player_items[k] = {}
-
-                    local player_items_table = player_items[k]
-
-                    for _, item_slot_name in ipairs(item_slot_names) do
-                        local slot = loadout[item_slot_name]
-                        local slot_item = slot and slot.__master_item
-                        if slot_item then
-                            local item_display_name = slot_item.display_name
-                            local item_type = slot_item.item_type
-                            local perks = slot_item.perks
-                            local traits = slot_item.traits
-                            if perks then
-                                for _, perk in ipairs(perks) do
-                                    local perk_id = perk.id
-                                    local perk_rarity = perk.rarity
-                                    local perk_value = perk.value
-                                    local perk_item = master_items[perk_id]
-                                    local weapon_perk_id = perk_item.trait
-                                    local weapon_perk_icon = perk_item.icon
-                                    local buff_template_id = next(weapon_trait_templates[weapon_perk_id].buffs)
-                                    local buff_template = BuffTemplates[buff_template_id]
-                                    local buff_name = buff_template and buff_template.name
-                                    local child_buff_name = buff_template and buff_template.child_buff_template
-                                    local display_name = ItemUtils.trait_description(perk_item, perk_rarity, perk_value)
-                                    display_name = string.gsub(display_name,"%%", " percent")
-                                    local item_data = {}
-                                    item_data.item_type = item_types_lookup[item_type]
-                                    item_data.item_display_name = item_display_name
-                                    item_data.type = "Perk"
-                                    item_data.display_name = display_name
-                                    item_data.icon = weapon_perk_icon
-
-                                    player_items_table[buff_name] = item_data
-                                    if child_buff_name then
-                                        player_items_table[child_buff_name] = item_data
-                                    end
-                                end
-                            end
-
-                            if traits then
-                                for _, trait in ipairs(traits) do
-                                    local trait_id = trait.id
-                                    local trait_item = master_items[trait_id]
-                                    local weapon_trait_id = trait_item.trait
-                                    local weapon_trait_icon = trait_item.icon
-                                    local weapon_trait_template = weapon_trait_templates[weapon_trait_id]
-                                    local buff_template_id = weapon_trait_template and next(weapon_trait_template.buffs) or weapon_trait_id
-                                    local buff_template = BuffTemplates[buff_template_id]
-                                    local buff_name = buff_template and buff_template.name
-                                    local child_buff_name = buff_template and buff_template.child_buff_template
-                                    local display_name = ItemUtils.display_name(trait_item)
-                                    local item_data = {}
-                                    item_data.item_type = item_types_lookup[item_type]
-                                    item_data.item_display_name = item_display_name
-                                    item_data.type = "Blessing"
-                                    item_data.display_name = display_name
-                                    item_data.icon = weapon_trait_icon
-                                    player_items_table[buff_name] = item_data
-                                    if child_buff_name then
-                                        player_items_table[child_buff_name] = item_data
-                                    end
-                                    
-                                end
+    local traits = data.lookup_proxies.weapon_trait_templates
+    local templates = data.lookup_proxies.BuffTemplates
+    local talents = data.lookup_proxies.buff_to_talent
+    local names = data.lookup_proxies.buff_templates
+    return data:append_dataset("PlayerBuffExtension"):next(function()
+        return data:iterate_datasource("PlayerProfiles", function(key, profile)
+            profiles[key] = profile
+            local items = {}
+            player_items[key] = items
+            for _, slot_name in ipairs(slots) do
+                local slot = profile.loadout and profile.loadout[slot_name]
+                local item = slot and slot.__master_item
+                if item then
+                    local function add(entries, kind)
+                        for _, entry in ipairs(entries or {}) do
+                            local definition = master_items and master_items[entry.id]
+                            local trait = definition and definition.trait and traits[definition.trait]
+                            local id = trait and trait.buffs and next(trait.buffs)
+                            local buff = id and templates[id]
+                            if buff and buff.name then
+                                local display = kind == "Perk"
+                                    and ItemUtils.trait_description(definition, entry.rarity, entry.value)
+                                    or ItemUtils.display_name(definition)
+                                if kind == "Perk" then display = string.gsub(display, "%%", " percent") end
+                                local value = {item_type = types[item.item_type], item_display_name = item.display_name,
+                                    type = kind, display_name = display, icon = definition.icon}
+                                items[buff.name] = value
+                                if buff.child_buff_template then items[buff.child_buff_template] = value end
                             end
                         end
                     end
+                    add(item.perks, "Perk")
+                    add(item.traits, "Blessing")
                 end
-            )
-        end
-    )
-    :next(function()
-        return data:iterate_dataset(
-            function(k,v)
-
-                local player_unit = v.unit_uuid
-                local player_profile_lookup = PlayerProfiles[player_unit]
-                v.player_name = player_profile_lookup and player_profile_lookup.unit_name
-                v.player = player_profile_lookup and player_profile_lookup.character_id
-
-                local template_id = v.buff_template_id
-                local template_name = template_id and buff_templates[template_id]
-                local template = template_name and BuffTemplates[template_name]
-                local buff_category = template and template.buff_category
-                v.template_name = template_name
-                v.buff_category = buff_category
-                v.class_name = template.class_name
-                v.icon = template.icon
-                local parent_template_id = v.optional_parent_buff_id
-                local parent_template_name = parent_template_id and buff_templates[parent_template_id]
-                local parent_template = parent_template_name and BuffTemplates[parent_template_name]
-                if parent_template then
-                    v.parent_template_name = parent_template_name
-                    v.parent_buff_category = parent_template.buff_category
-                    v.parent_class_name = parent_template.class_name
-                    v.parent_icon = parent_template.icon
-                end
-
-                local source_category, source_sub_category, source_item_name, source_name, source_icon
-                local player_item_table = player_items[player_unit]
-                local source_item = player_item_table[template_name]
-                local talent = buff_to_talent[template_name]
-
-                if source_item then
-                    source_category = source_item.item_type
-                    source_sub_category = source_item.type
-                    source_item_name = source_item.item_display_name
-                    source_name = source_item.display_name
-                    source_icon = source_item.icon
-                elseif talent then
-                    source_category = "Talent"
-                    source_sub_category = "Talent"
-                    source_item_name = "N.a."
-                    source_name = talent.display_name
-                    source_icon = talent.icon
-                elseif buff_category == "talents" then
-                    source_category = "Talent"
-                    source_sub_category = "Talent"
-                    source_item_name = "N.a."
-                    source_name = "Unknown"
-                else
-                    source_category = "Generic"
-                    source_sub_category = "Generic"
-                    source_item_name = "Unknown"
-                    source_name = "Unknown"
-                    source_icon = "Unknown"
-                end
-
-                v.source_category = source_category
-                v.source_sub_category = source_sub_category
-                v.source_item_name = source_item_name
-                v.source_icon = source_icon
-                v.source_name = source_name
-
-                v.buff_template_id = nil
-                v.optional_lerp_value = nil
-                v.optional_parent_buff_id = nil
-                v.optional_item_slot_id = nil
-                v.player_unit_uuid = nil
-                v.unit_position = nil
-                v.activation_frame = nil
             end
-        )
-    end
-    )
-    :next(
-        function()
-            data:complete_dataset()
-        end
-    )
+        end)
+    end):next(function()
+        return data:iterate_dataset(function(_, v)
+            local profile = profiles[v.unit_uuid]
+            v.player_name = profile and profile.name
+            v.player = profile and profile.character_id
+            local name = v.buff_template_id and names[v.buff_template_id]
+            local template = name and templates[name]
+            local category = template and template.buff_category
+            v.template_name, v.buff_category = name, category
+            v.class_name, v.icon = template and template.class_name, template and template.icon
+            local parent_name = v.optional_parent_buff_id and names[v.optional_parent_buff_id]
+            local parent = parent_name and templates[parent_name]
+            if parent then
+                v.parent_template_name, v.parent_buff_category = parent_name, parent.buff_category
+                v.parent_class_name, v.parent_icon = parent.class_name, parent.icon
+            end
+            local items = player_items[v.unit_uuid]
+            local item = items and name and items[name]
+            local talent = name and talents[name]
+            if item then
+                v.source_category, v.source_sub_category = item.item_type, item.type
+                v.source_item_name, v.source_name, v.source_icon = item.item_display_name, item.display_name, item.icon
+            elseif talent then
+                v.source_category, v.source_sub_category = "Talent", "Talent"
+                v.source_item_name, v.source_name, v.source_icon = "N.a.", talent.display_name, talent.icon
+            elseif category == "talents" then
+                v.source_category, v.source_sub_category = "Talent", "Talent"
+                v.source_item_name, v.source_name = "N.a.", "Unknown"
+            else
+                v.source_category, v.source_sub_category = "Generic", "Generic"
+                v.source_item_name, v.source_name, v.source_icon = "Unknown", "Unknown", "Unknown"
+            end
+            v.buff_template_id, v.optional_lerp_value, v.optional_parent_buff_id = nil, nil, nil
+            v.optional_item_slot_id, v.player_unit_uuid, v.unit_position, v.activation_frame = nil, nil, nil, nil
+        end)
+    end):next(function() data:complete_dataset() end)
 end
 
 dataset_templates = {
     attack_reports = {
         name = "mloc_dataset_attack_reports",
         dataset_function = attack_reports,
+        uses_minion_categories = true,
+        uses_damage_categories = true,
         required_datasources = {
             "AttackReportManager",
             "UnitSpawnerManager",
@@ -692,6 +589,7 @@ dataset_templates = {
         name = "mloc_dataset_tagging",
         label = "Tagging",
         dataset_function = tagging,
+        uses_minion_categories = true,
         required_datasources = {
             "SmartTagSystem",
             "UnitSpawnerManager",
@@ -727,6 +625,7 @@ dataset_templates = {
     blocked_attacks = {
         name = "mloc_dataset_blocked_attacks",
         dataset_function = blocked_attacks,
+        uses_minion_categories = true,
         required_datasources = {
             "PlayerBlockedAttacks",
             "UnitSpawnerManager",

@@ -7,6 +7,8 @@ datasource_manager.datasource_templates = {}
 datasource_manager.registered_datasources = {}
 datasource_manager.registered_datasource_hooks = {}
 datasource_manager.session_datasource_proxies = {}
+local installed_hooks = {}
+local capture_failures = {}
 
 --Function to get active datasource table--
 local function get_session_datasource(datasource_name)
@@ -84,19 +86,28 @@ datasource_manager.activate_hooks = function()
     local registered_datasource_hooks = datasource_manager.registered_datasource_hooks
 
     for hook_class, hook_functions in pairs(registered_datasource_hooks) do
+        local installed = installed_hooks[hook_class] or {}
+        installed_hooks[hook_class] = installed
         for hook_function_name, registered_functions in pairs(hook_functions) do
-            if #registered_functions == 1 then
+            if not installed[hook_function_name] then
                 mod:hook(hook_class, hook_function_name, function(func, ...)
-                    registered_functions[1](...)
-                    func(...)
-                end)
-            else
-                mod:hook(hook_class, hook_function_name, function(func,...)
-                    for _, hook_function in ipairs(registered_functions) do
-                        hook_function(...)
+                    for _, capture in ipairs(registered_functions) do
+                        local ok, err = pcall(capture, ...)
+                        if not ok then
+                            local failures = capture_failures[registered_functions]
+                            if not failures then
+                                failures = {}
+                                capture_failures[registered_functions] = failures
+                            end
+                            if not failures[capture] then
+                                failures[capture] = true
+                                mod:error("Capture failed in %s: %s", hook_function_name, tostring(err))
+                            end
+                        end
                     end
-                    func(...)
+                    return func(...)
                 end)
+                installed[hook_function_name] = true
             end
         end
     end
@@ -104,16 +115,16 @@ end
 
 --Function to create the required datasource tables in the session data--
 datasource_manager.add_datasources = function(session)
-    session.datasources = {}
+    session.datasources = session.datasources or {}
 
-    for _, datasource_template in pairs(datasource_manager.registered_datasources) do
-        local datasource_name = datasource_template.name
-        session.datasources[datasource_name] = {}
+    for datasource_name in pairs(datasource_manager.registered_datasources) do
+        session.datasources[datasource_name] = session.datasources[datasource_name] or {}
     end
 end
 
 --Function to clear the cache used by some datasource functions--
 datasource_manager.clear_cache = function()
+    capture_failures = {}
     for k, v in pairs(mod.cache) do
         mod.cache[k] = {}
     end

@@ -36,7 +36,7 @@ The sessions screen. Shows an overview of your recorded sessions.
 1. Reports tab. Press to transition to the report screen.
 2. Sessions list. Select a session to load it (will automatically transition you to the reports screen)
 3. Exit Power DI. Press to close the ui.
-4. Delete session (not shown in image). To delete the currently selected session press and hold the key assigned to "discard item".
+4. Delete session (not shown in image). Hover over a session card and hold the key assigned to "discard item" for one second. Moving the pointer off the card cancels the hold.
 
 # Edit screen
 ![Edit screen](https://i.imgur.com/BzzdjD3.png "Edit screen")
@@ -129,3 +129,5 @@ Mod settings screen
 # API
 For information regarding the API please check the wiki:<br />
 [Power DI Wiki](https://github.com/OvenProofMars/Power_DI/wiki/2.-API).
+
+Dataset transforms must call `data:complete_dataset()` when their work succeeds. Return the full promise chain so Power DI can report async errors, or handle rejections in any async work you don't return. Returning from the transform alone does not complete it.

@@ -211,21 +211,23 @@ utilities.create_proxy_table = function(input_table)
     return proxy
 end
 
---Function to quickly check if a table is likely an array, only doing a few checks for speed--
+--Empty tables are treated as maps; arrays must have exactly the keys 1..#t.
 utilities.is_array = function(input_table)
-    local array_count = #input_table
-    if type(input_table) ~= "table" or array_count == 0 then
+    if type(input_table) ~= "table" then
         return false
     end
-
-    local max_check = math.min(5,array_count)
-
-    for i = 1,5,1 do
-        if input_table[i] == nil then
+    local count = #input_table
+    if count == 0 then
+        return false
+    end
+    local seen = 0
+    for key in pairs(input_table) do
+        if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > count then
             return false
         end
+        seen = seen + 1
     end
-    return true
+    return seen == count
 end
 
 --Function to hash a table, uses MD5--
