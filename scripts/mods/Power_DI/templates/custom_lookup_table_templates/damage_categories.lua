@@ -36,6 +36,7 @@ local exceptions = {
     force_staff_demolition_default = RANGED,
     force_staff_demolition_close = RANGED,
     plasma_demolition = RANGED,
+    powersword_explosion = MELEE, -- Close blast from the overheat-lockout blessing.
     -- Pounce logic selects the profile, including variants on the target.
     adamant_companion_pounce = COMPANION,
     adamant_companion_human_pounce = COMPANION,
@@ -54,6 +55,10 @@ local exceptions = {
     broker_missile_launcher_impact = BLITZ,
     missile_launcher_knockback = BLITZ,
     broker_vultures_mark_aoe_stagger = BLITZ,
+    -- Whistle and deployable expiry blasts are selected by callbacks.
+    close_whistle_explosion = BLITZ,
+    whistle_explosion = BLITZ,
+    shock_mine_self_destruct = BLITZ, -- Also used by Nuncio-Aquila; Blitz wins the slot tie.
     -- Cryptic Force Field is slotted as a Blitz; its secondary hits are selected in code.
     force_field_explosion_damage = BLITZ,
     force_field_chain_jump_damage = BLITZ,
@@ -70,6 +75,15 @@ local exceptions = {
     shockmaul_stun_interval_damage = DEBUFF,
     shockmaul_shield_stun_interval_damage = DEBUFF,
     dauntless_whip_electrocution = DEBUFF,
+    -- Status ticks and toxin death procs execute damage from buff callbacks.
+    cryptic_arc_grenade_shock_damage = DEBUFF,
+    cryptic_arc_shock_damage = DEBUFF,
+    powermaul_p2_stun_interval = DEBUFF,
+    powermaul_p2_stun_interval_basic = DEBUFF,
+    primer_explosion = DEBUFF,
+    primer_explosion_close = DEBUFF,
+    psyker_stun = DEBUFF,
+    shock_grenade_stun_interval = DEBUFF,
     cryptic_corruption_resistance_doom_tick = OTHER,
     cryptic_overload_keystone_debuff_explosion = OTHER,
 }

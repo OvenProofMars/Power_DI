@@ -209,6 +209,25 @@ local damage_profiles = {
     fixture_flag_ranged = {count_as_ranged_attack = true},
     plasma_demolition = {},
 }
+local audited_categories = {
+    powersword_explosion = MELEE,
+    close_whistle_explosion = BLITZ,
+    whistle_explosion = BLITZ,
+    shock_mine_self_destruct = BLITZ,
+    cryptic_arc_grenade_shock_damage = DEBUFF,
+    cryptic_arc_shock_damage = DEBUFF,
+    powermaul_p2_stun_interval = DEBUFF,
+    powermaul_p2_stun_interval_basic = DEBUFF,
+    primer_explosion = DEBUFF,
+    primer_explosion_close = DEBUFF,
+    psyker_stun = DEBUFF,
+    shock_grenade_stun_interval = DEBUFF,
+    powersword_explosion_outer = OTHER,
+    primer_gas = OTHER,
+    primer_stun = OTHER,
+    shotgun_killshot = OTHER,
+}
+for name in pairs(audited_categories) do damage_profiles[name] = {} end
 local native_bolt_explosion = {}
 local shotshell = {damage = {impact = {damage_profile = damage_profiles.fixture_pellet}}}
 local special_shotshell = {damage = {impact = {damage_profile = damage_profiles.fixture_special_pellet}}}
@@ -441,6 +460,9 @@ for category, names in pairs(expected_categories) do
         assert(generated_categories[name] == category, name .. ': ' .. tostring(generated_categories[name]))
     end
 end
+for name, category in pairs(audited_categories) do
+    assert(generated_categories[name] == category, name .. ': ' .. tostring(generated_categories[name]))
+end
 for name in pairs(damage_profiles) do assert(generated_categories[name], name) end
 for name in pairs(generated_categories) do assert(damage_profiles[name], name) end
 assert(cycle.self == cycle and sweep.settings.cycle == cycle)
@@ -587,6 +609,16 @@ local function assert_damage(archive, hit, totals)
         assert(rows[category] and rager_damage(rows[category].child_rows) == total, category)
     end
 end
+
+local audited_hits = {}
+for name, category in pairs(audited_categories) do
+    if category ~= OTHER then
+        audited_hits[#audited_hits + 1] = {
+            attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 1, damage_profile_name = name,
+        }
+    end
+end
+assert_damage(damage_archive('audited-damage', audited_hits), false, {[MELEE] = '1', [BLITZ] = '3', [DEBUFF] = '8'})
 
 local function check_unaffected_reports()
     generate_report(enriched, tag_template, true)
