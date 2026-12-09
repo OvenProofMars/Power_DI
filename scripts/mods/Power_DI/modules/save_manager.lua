@@ -3,7 +3,8 @@ local PDI
 local auto_save_setting = mod:get("auto_save")
 local auto_save_interval = mod:get("auto_save_interval")
 local save_timing = mod:get("save_timing")
-local clock = Application.time_since_launch
+local start_counter = Application.query_performance_counter
+local counter_ms = Application.time_since_query
 local save_manager = {queue = {}}
 local lanes = {}
 local index_queue = {}
@@ -26,11 +27,34 @@ local function filename_for(name)
     return filename:lower():gsub("[%p%c%s]", "_")
 end
 
-local function log_save_timing(timing, result)
-    Log.info("Power_DI", "Save timing [%s] %s (ms): index_prepare=%.2f clone=%.2f queue=%.2f native_start=%.2f poll_peak=%.2f native_close=%.2f token_wait=%.2f update_dt_peak=%.2f",
-        timing.label, result, (timing.index_prepare or 0) * 1000, timing.clone * 1000,
-        (timing.queue or 0) * 1000, (timing.native_start or 0) * 1000, timing.poll_peak * 1000,
-        (timing.native_close or 0) * 1000, (timing.token_wait or 0) * 1000, timing.update_dt_peak * 1000)
+local function scalar_bytes(value, kind)
+    if kind == "string" then return #value end
+    if kind == "number" then return 8 end
+    if kind == "boolean" then return 1 end
+    return 0
+end
+
+local function payload_size(value)
+    local kind = type(value)
+    if kind ~= "table" then return 0, scalar_bytes(value, kind) end
+    local entries, bytes = 0, 0
+    for key, child in pairs(value) do
+        local child_entries, child_bytes = payload_size(child)
+        entries = entries + 1 + child_entries
+        bytes = bytes + scalar_bytes(key, type(key)) + child_bytes
+    end
+    return entries, bytes
+end
+
+local function log_save_timing(request, result)
+    local timing = request.timing
+    local scan_started = counter_ms(timing.counter)
+    local entries, bytes = payload_size(request.data)
+    local size_scan = counter_ms(timing.counter) - scan_started
+    Log.info("Power_DI", "Save timing [%s] %s (ms): index_prepare=%.2f clone=%.2f queue=%.2f native_start=%.2f poll_peak=%.2f native_close=%.2f token_wait=%.2f update_dt_peak=%.2f size_scan=%.2f; payload_entries=%d payload_scalar_bytes=%d",
+        timing.label, result, timing.index_prepare or 0, timing.clone,
+        timing.queue or 0, timing.native_start or 0, timing.poll_peak,
+        timing.native_close or 0, timing.token_wait or 0, timing.update_dt_peak * 1000, size_scan, entries, bytes)
 end
 
 local function start_native(request)
@@ -42,10 +66,10 @@ local function start_native(request)
     end
     local timing = request.timing
     if timing then
-        local started = clock()
+        local started = counter_ms(timing.counter)
         timing.queue = started - timing.submitted
         local ok, token, native_error = pcall(SaveSystem.auto_save, request.filename, request.data)
-        timing.native_returned = clock()
+        timing.native_returned = counter_ms(timing.counter)
         timing.native_start = timing.native_returned - started
         return ok, token, native_error
     end
@@ -64,7 +88,7 @@ local function start_lane(filename)
             save_manager.queue[#save_manager.queue + 1] = request
         else
             table.remove(lane, 1)
-            if request.timing then log_save_timing(request.timing, "start_failed") end
+            if request.timing then log_save_timing(request, "start_failed") end
             request.promise:reject(ok and (native_error or "SaveSystem returned no token") or token)
         end
     end
@@ -93,12 +117,12 @@ save_manager.save = function(name, data, label, index_prepare)
     if not save_timing then
         return submit(filename, "save", PDI.utilities.safe_clone(data))
     end
-    local started = clock()
+    local counter = start_counter()
     local snapshot = PDI.utilities.safe_clone(data)
-    local submitted = clock()
+    local submitted = counter_ms(counter)
     return submit(filename, "save", snapshot, {
-        label = label or "save", index_prepare = index_prepare, clone = submitted - started,
-        submitted = submitted, poll_peak = 0, update_dt_peak = 0,
+        label = label or "save", index_prepare = index_prepare, clone = submitted,
+        counter = counter, submitted = submitted, poll_peak = 0, update_dt_peak = 0,
     })
 end
 save_manager.load = function(name) return submit(filename_for(name), "load") end
@@ -108,10 +132,10 @@ local function handle_queue(dt)
     while i <= #save_manager.queue do
         local request = save_manager.queue[i]
         local timing = request.timing
-        local poll_started = timing and clock()
+        local poll_started = timing and counter_ms(timing.counter)
         local progress = SaveSystem.progress(request.token)
         if timing then
-            local polled = clock()
+            local polled = counter_ms(timing.counter)
             timing.poll_peak = math.max(timing.poll_peak, polled - poll_started)
             timing.update_dt_peak = math.max(timing.update_dt_peak, dt)
             if progress and progress.done then timing.token_wait = polled - timing.native_returned end
@@ -121,11 +145,11 @@ local function handle_queue(dt)
             local lane = lanes[request.filename]
             lane.active = nil
             table.remove(lane, 1)
-            local close_started = timing and clock()
+            local close_started = timing and counter_ms(timing.counter)
             SaveSystem.close(request.token)
             if timing then
-                timing.native_close = clock() - close_started
-                log_save_timing(timing, progress.error and "write_failed" or "ok")
+                timing.native_close = counter_ms(timing.counter) - close_started
+                log_save_timing(request, progress.error and "write_failed" or "ok")
             end
             if progress.error then
                 request.promise:reject(progress.error)
@@ -147,7 +171,7 @@ local function pump_index()
     if index_busy or #index_queue == 0 then return end
     index_busy = true
     local operation = index_queue[1]
-    local prepare_started = save_timing and clock()
+    local prepare_counter = save_timing and start_counter()
     local draft = {}
     for key, value in pairs(PDI.data.save_data) do draft[key] = value end
     if operation.mutate then
@@ -155,7 +179,7 @@ local function pump_index()
         draft.sessions_index = PDI.utilities.safe_clone(draft.sessions_index)
     end
     local ok, err = pcall(function() if operation.mutate then operation.mutate(draft) end end)
-    local index_prepare = prepare_started and clock() - prepare_started
+    local index_prepare = prepare_counter and counter_ms(prepare_counter)
     local function finish(success, result)
         table.remove(index_queue, 1)
         index_busy = false

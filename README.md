@@ -123,6 +123,7 @@ Mod settings screen
 * Auto save. Periodically save recorded mission data so it can be recovered after a crash or disconnect.
 * Auto save interval. Interval between auto saves, in seconds.
 * Save timing. Off by default. When enabled, search the Darktide console log for `Save timing`. Compare snapshot cloning, index preparation, and native start/poll/close costs (milliseconds). `token_wait` is elapsed time, not time spent blocking the game; `update_dt_peak` is the longest update interval observed while polling.
+  `payload_entries` counts all table entries in the submitted snapshot. `payload_scalar_bytes` estimates its scalar data size (string bytes, 8 bytes per number, 1 per boolean, including keys); it is not the encoded file size. `size_scan` is the diagnostic counting pass, timed separately after the save completes.
 * Maximum cycles. Maximum number of loops the calculations will be allowed to do per frame. Higher numbers could impact fps.
 * Debug mode. Enable to print additional info to the console.
 * Date format. Select the date format used when displaying dates.

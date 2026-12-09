@@ -4,6 +4,19 @@ fixture.parse('modules/save_manager.lua', 'modules/session_manager.lua', 'Power_
 local disk = fixture.install_save_system()
 mod.settings.auto_save = true
 mod.settings.auto_save_interval = 30
+local timing_lines, clock_reads, clock_ms = {}, 0, 100
+Application.query_performance_counter = function()
+    clock_reads = clock_reads + 1
+    return clock_ms
+end
+Application.time_since_query = function(stamp)
+    clock_reads = clock_reads + 1
+    clock_ms = clock_ms + 0.25
+    return clock_ms - stamp
+end
+Log.info = function(category, format, ...)
+    if category == 'Power_DI' then timing_lines[#timing_lines + 1] = string.format(format, ...) end
+end
 local now, current_id = 0, 'A'
 mod.utilities = {get_gameplay_time = function() return now end}
 Managers = {
@@ -80,6 +93,17 @@ disk.fail_start = nil
 assert(fail_next.done and fail_next.error and disk.active.retry.data.n == 3)
 complete(disk.active.retry)
 assert(busy.done and after_failure.value)
+
+-- Count the actual snapshot, including nested values and keyed records, without serializing it.
+save.set_save_timing(true)
+local counted_payload = {records = {[2] = 'xy', stable = {active = true}}, sample = 4}
+save.save('timing_sample', counted_payload)
+counted_payload.records[4] = 'after submission'
+complete(disk.active.timing_sample)
+save.set_save_timing(false)
+assert(#timing_lines == 1 and timing_lines[1]:find('payload_entries=5 payload_scalar_bytes=44', 1, true))
+assert(timing_lines[1]:find('size_scan=0.25', 1, true))
+table.clear(timing_lines)
 
 -- Publish the payload before its header, and keep historical reads unbound.
 local owner = sessions.resume_or_create_session()
@@ -348,14 +372,7 @@ end
 local function indexed(id)
     return {session_id = id, start_time = 1}
 end
-local timing_lines, clock_reads = {}, 0
-Application.time_since_launch = function()
-    clock_reads = clock_reads + 1
-    return clock_reads / 1000
-end
-Log.info = function(category, format, ...)
-    if category == 'Power_DI' then timing_lines[#timing_lines + 1] = string.format(format, ...) end
-end
+local clock_reads_before_app = clock_reads
 fixture.load('Power_DI.lua')
 app_complete('power_di', {sessions = {oldA = indexed('oldA'), oldB = indexed('oldB'), ['local'] = indexed('local')},
     sessions_index = {'oldB', 'oldA', 'oldB', 'oldA', 'oldB'}, report_templates = {custom = {name = 'Custom'}}})
@@ -382,7 +399,7 @@ end
 enter('C')
 app_complete('c', nil, 'payload write failed')
 assert(not app_disk.active.power_di, 'failed mission payload cannot publish a header')
-assert(clock_reads == 0 and #timing_lines == 0, 'disabled timing must not read the clock or write logs')
+assert(clock_reads == clock_reads_before_app and #timing_lines == 0, 'disabled timing must not read the clock or write logs')
 
 -- A checkpoint can publish the first header when the entry save failed, including retrying a failed index write.
 mod.settings.save_timing = true
@@ -394,10 +411,10 @@ app_complete('c')
 local failed_index = app_complete('power_di', nil, 'index write failed')
 assert(failed_index.data.sessions.C)
 assert(#timing_lines == 2 and timing_lines[1]:find('[checkpoint] ok', 1, true))
-assert(timing_lines[1]:find('clone=1.00', 1, true) and timing_lines[1]:find('native_start=1.00', 1, true))
-assert(timing_lines[1]:find('poll_peak=1.00', 1, true) and timing_lines[1]:find('native_close=1.00', 1, true))
-assert(timing_lines[1]:find('token_wait=4.00', 1, true) and timing_lines[1]:find('update_dt_peak=48.00', 1, true))
-assert(timing_lines[2]:find('[index] write_failed', 1, true) and timing_lines[2]:find('index_prepare=1.00', 1, true))
+assert(timing_lines[1]:find('clone=0.25', 1, true) and timing_lines[1]:find('native_start=0.25', 1, true))
+assert(timing_lines[1]:find('poll_peak=0.25', 1, true) and timing_lines[1]:find('native_close=0.25', 1, true))
+assert(timing_lines[1]:find('token_wait=1.00', 1, true) and timing_lines[1]:find('update_dt_peak=48.00', 1, true))
+assert(timing_lines[2]:find('[index] write_failed', 1, true) and timing_lines[2]:find('index_prepare=0.25', 1, true))
 mod.settings.save_timing = false
 mod.on_setting_changed('save_timing')
 local reads_when_disabled = clock_reads
