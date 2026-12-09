@@ -1,0 +1,8 @@
+{
+  "name": "Power_DI",
+  "description": "Framework for collecting, transforming and displaying Darktide statistical data.",
+  "version": "1.1.22",
+  "author": "OvenProofMars",
+  "homepage": "https://www.nexusmods.com/warhammer40kdarktide/mods/281",
+  "source": "https://github.com/OvenProofMars/Power_DI/tree/develop"
+}

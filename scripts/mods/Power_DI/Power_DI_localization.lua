@@ -96,6 +96,16 @@ return {
 		["zh-cn"] = "自动保存操作之间的间隔时间，单位为秒",
 		["zh-tw"] = "自動儲存之間的時間間隔（單位：秒）",
 	},
+	save_timing_title = {
+		en = "Save timing",
+		["zh-cn"] = "保存耗时",
+		["zh-tw"] = "儲存耗時",
+	},
+	save_timing_tooltip = {
+		en = "Write save timing diagnostics to the Darktide console log. Enable this when investigating stutters.",
+		["zh-cn"] = "将保存耗时写入 Darktide 控制台日志。排查卡顿时可启用此选项。",
+		["zh-tw"] = "將儲存耗時寫入 Darktide 主控台日誌。排查畫面卡頓時可啟用此選項。",
+	},
 	max_cycles_title = {
 		en = "Maximum cycles",
 		["zh-cn"] = "最大循环次数",

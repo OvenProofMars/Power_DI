@@ -140,21 +140,25 @@ local function insert_ordered(draft, id)
     table.insert(draft.sessions_index, position, id)
 end
 
-session_manager.save_all_data = function(session)
+local function save_recording(session, checkpoint)
     if session.info.session_id == "local" then return PDI.promise.resolved(true) end
     local id, captured_token = session.info.session_id, live_tokens[session]
     local recovery = recoveries[session] or PDI.save_manager.bootstrap
-    local publication = recovery:next(function()
+    local function persist()
         if PDI.storage_state ~= "ready" then error("Persistence is unavailable") end
-        if token(id) ~= captured_token then return false end
-        if not initial_history then
+        if token(id) ~= captured_token or (checkpoint and recording ~= session) then return false end
+        local publish = not checkpoint or not PDI.data.save_data.sessions[id]
+        if publish and not initial_history then
             initial_history = {}
             for _, existing in ipairs(PDI.data.save_data.sessions_index) do
                 initial_history[existing] = true
             end
         end
-        local info = PDI.utilities.safe_clone(session.info)
-        return PDI.save_manager.save(id, session):next(function()
+        local info = publish and PDI.utilities.safe_clone(session.info)
+        local data = checkpoint and {info = session.info, datasources = session.datasources} or session
+        local saved = PDI.save_manager.save(id, data, checkpoint and "checkpoint" or "session")
+        if not publish then return saved end
+        return saved:next(function()
             if token(id) ~= captured_token then return false end
             return PDI.save_manager.update_index(function(draft)
                 if token(id) ~= captured_token then return end
@@ -163,9 +167,23 @@ session_manager.save_all_data = function(session)
                 insert_ordered(draft, id)
             end)
         end)
-    end)
+    end
+    local previous = publications[session]
+    local publication
+    if checkpoint and previous and not PDI.data.save_data.sessions[id] then
+        -- Wait for the first header write before deciding whether this checkpoint must publish it.
+        publication = recovery:next(function()
+            return previous:next(persist, persist)
+        end)
+    else
+        publication = recovery:next(persist)
+    end
     publications[session] = publication
     return publication
+end
+
+session_manager.checkpoint = function(session)
+    return save_recording(session, true)
 end
 session_manager.save_session = function(session)
     if session.info.session_id == "local" then return PDI.promise.resolved(false) end
@@ -221,7 +239,7 @@ session_manager.resume_or_create_session = function()
             session.datasources.UnitSpawnerManager[uuid] = {unit_template_name = "player_character", unit_name = player:name(), time = 0}
         end
     end
-    session_manager.save_all_data(session)
+    save_recording(session)
     return session
 end
 session_manager.finish_recording = function(status)
@@ -232,7 +250,7 @@ session_manager.finish_recording = function(status)
     PDI.save_manager.stop_checkpoints(session)
     session.info.status = status or session.info.status
     session.info.end_time = session.info.end_time or os.time()
-    session_manager.save_all_data(session)
+    save_recording(session)
     return session
 end
 session_manager.record_outcome = function(outcome)
@@ -248,7 +266,7 @@ session_manager.finalize_score = function(outcome)
     if not session.info.end_time then session.info.end_time = os.time(); changed = true end
     if changed then
         if session.info.status == "ended" and outcome then session.info.status = outcome end
-        session_manager.save_all_data(session)
+        save_recording(session)
     end
 end
 return session_manager

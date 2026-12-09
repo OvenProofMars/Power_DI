@@ -95,25 +95,35 @@ local loaded = fixture.observe(sessions.load_session('old'))
 complete(disk.active.old, {info = {session_id = 'old'}, datasources = {Events = {{id = 'past'}}}})
 assert(loaded.done and loaded.value.info.session_id == 'old' and PDI.data.session_data == owner)
 
--- A late deadline queues one whole-session checkpoint; the exit follows it.
+-- Checkpoints save only recoverable data. An in-flight checkpoint must not win over mission exit.
+owner.datasources.Events[1] = {id = 'recorded'}
+owner.datasets.derived = {{id = 'cached'}}
+owner.reports.derived = {id = 'cached'}
+owner.dataset_revision_lookup.derived = 1
 now = 29.9
 pump()
 assert(not disk.active.a)
 now = 31.1
 pump()
 local checkpoint = disk.active.a
-assert(checkpoint and checkpoint.data.datasources.Events)
+assert(checkpoint.data.info.session_id == 'A' and checkpoint.data.datasources.Events[1].id == 'recorded')
+assert(not checkpoint.data.datasets and not checkpoint.data.reports and not checkpoint.data.dataset_revision_lookup)
+owner.datasources.Events[1].id = 'recorded after checkpoint'
+now = 62
+local before_next_deadline = #disk.started
+pump()
+assert(#disk.started == before_next_deadline, 'checkpoint must not stack while one is already in flight')
 sessions.record_outcome('won')
 sessions.finish_recording('won')
 assert(checkpoint == disk.active.a)
-assert(not checkpoint.data.info.end_time)
+assert(not checkpoint.data.info.end_time and checkpoint.data.datasources.Events[1].id == 'recorded')
 complete(checkpoint)
-assert(disk.active.power_di and not disk.active.power_di.data.sessions.A.end_time)
+assert(not disk.active.power_di, 'a checkpoint of an indexed mission must not rewrite the index')
 local final = disk.active.a
 assert(final and final ~= checkpoint and final.data.info.outcome == 'won' and final.data.info.end_time)
+assert(final.data.datasources.Events[1].id == 'recorded after checkpoint' and final.data.reports.derived)
 complete(final)
--- Index writes may follow the two payload completions in promise order.
-while disk.active.power_di do complete(disk.active.power_di) end
+complete(assert(disk.active.power_di))
 local finished_header = PDI.data.save_data.sessions.A
 assert(finished_header.outcome == 'won' and finished_header.end_time == final.data.info.end_time)
 
@@ -328,7 +338,7 @@ end}}}
 Managers.time = {has_timer = function() return true end, time = function() return now end}
 Managers.player.player = function() return nil end
 local game_mode = {game_mode_name = function() return 'coop' end}
-local function app_pump() mod.update(0); fixture.pump() end
+local function app_pump(dt) mod.update(dt or 0); fixture.pump() end
 local function app_complete(name, data, err)
     local token = assert(app_disk.active[name], name)
     app_disk:finish(token, data, err)
@@ -337,6 +347,14 @@ local function app_complete(name, data, err)
 end
 local function indexed(id)
     return {session_id = id, start_time = 1}
+end
+local timing_lines, clock_reads = {}, 0
+Application.time_since_launch = function()
+    clock_reads = clock_reads + 1
+    return clock_reads / 1000
+end
+Log.info = function(category, format, ...)
+    if category == 'Power_DI' then timing_lines[#timing_lines + 1] = string.format(format, ...) end
 end
 fixture.load('Power_DI.lua')
 app_complete('power_di', {sessions = {oldA = indexed('oldA'), oldB = indexed('oldB'), ['local'] = indexed('local')},
@@ -364,6 +382,34 @@ end
 enter('C')
 app_complete('c', nil, 'payload write failed')
 assert(not app_disk.active.power_di, 'failed mission payload cannot publish a header')
+assert(clock_reads == 0 and #timing_lines == 0, 'disabled timing must not read the clock or write logs')
+
+-- A checkpoint can publish the first header when the entry save failed, including retrying a failed index write.
+mod.settings.save_timing = true
+mod.on_setting_changed('save_timing')
+now = now + 31
+app_pump()
+app_pump(0.048)
+app_complete('c')
+local failed_index = app_complete('power_di', nil, 'index write failed')
+assert(failed_index.data.sessions.C)
+assert(#timing_lines == 2 and timing_lines[1]:find('[checkpoint] ok', 1, true))
+assert(timing_lines[1]:find('clone=1.00', 1, true) and timing_lines[1]:find('native_start=1.00', 1, true))
+assert(timing_lines[1]:find('poll_peak=1.00', 1, true) and timing_lines[1]:find('native_close=1.00', 1, true))
+assert(timing_lines[1]:find('token_wait=4.00', 1, true) and timing_lines[1]:find('update_dt_peak=48.00', 1, true))
+assert(timing_lines[2]:find('[index] write_failed', 1, true) and timing_lines[2]:find('index_prepare=1.00', 1, true))
+mod.settings.save_timing = false
+mod.on_setting_changed('save_timing')
+local reads_when_disabled = clock_reads
+now = now + 31
+app_pump()
+app_complete('c')
+local recovered_index = app_complete('power_di')
+assert(table.concat(recovered_index.data.sessions_index, ',') == 'oldA,oldB,C')
+assert(clock_reads == reads_when_disabled and #timing_lines == 2)
+exit()
+app_complete('c')
+app_complete('power_di')
 
 Managers.state.difficulty = {
     get_initial_challenge = function() return 5 end,
@@ -372,7 +418,7 @@ Managers.state.difficulty = {
 enter('A')
 app_complete('a')
 local first_index = app_complete('power_di')
-assert(table.concat(first_index.data.sessions_index, ',') == 'oldA,oldB,A')
+assert(table.concat(first_index.data.sessions_index, ',') == 'oldA,oldB,C,A')
 assert(first_index.data.report_templates.custom.name == 'Custom')
 assert(first_index.data.sessions.A.difficulty == 5 and first_index.data.sessions.A.resistance == 5)
 CLASS.GameModeManager:_set_end_conditions_met('won')
@@ -407,4 +453,18 @@ mod.on_game_state_changed('enter', 'StateGameScore')
 mod.on_game_state_changed('exit', 'GameplayStateRun')
 app_pump()
 assert(engine.opens == 1 and engine.closes == 0 and not app_disk.active.b)
+
+-- A checkpoint waiting for the initial index write must not run after the final archive has been queued.
+enter('D')
+app_complete('d')
+now = now + 31
+app_pump()
+assert(not app_disk.active.d)
+exit()
+local final_d = app_complete('d')
+assert(final_d.data.info.end_time)
+app_complete('power_di')
+assert(not app_disk.active.d, 'waiting checkpoint must not replace the completed archive')
+local final_index_d = app_complete('power_di')
+assert(final_index_d.data.sessions.D.end_time == final_d.data.info.end_time)
 for _, token in ipairs(app_disk.started) do assert(not token.filename:find('^auto_save_')) end

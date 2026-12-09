@@ -77,6 +77,13 @@ local mod_settings_data = {
                 }
             },
             {
+                setting_id = "save_timing",
+                title = "save_timing_title",
+                tooltip = "save_timing_tooltip",
+                type = "checkbox",
+                default_value = false,
+            },
+            {
                 setting_id = "max_cycles",
                 title = "max_cycles_title",
                 tooltip = "max_cycles_tooltip",

@@ -120,8 +120,9 @@ Mod settings screen
 * Toggle force report generation. When enabled will force Power DI to always generate the report, bypassing the cache.
 * Clear user reports templates. Create a keybinding used to delete all user reports.
 * Development testing. Keybinding used during development, shouldn't be used.
-* Auto save. Enable to periodical saving of the recorded data during a mission. Can have a performance impact.
+* Auto save. Periodically save recorded mission data so it can be recovered after a crash or disconnect.
 * Auto save interval. Interval between auto saves, in seconds.
+* Save timing. Off by default. When enabled, search the Darktide console log for `Save timing`. Compare snapshot cloning, index preparation, and native start/poll/close costs (milliseconds). `token_wait` is elapsed time, not time spent blocking the game; `update_dt_peak` is the longest update interval observed while polling.
 * Maximum cycles. Maximum number of loops the calculations will be allowed to do per frame. Higher numbers could impact fps.
 * Debug mode. Enable to print additional info to the console.
 * Date format. Select the date format used when displaying dates.

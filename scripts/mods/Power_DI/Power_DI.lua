@@ -47,6 +47,7 @@ local setting_functions = {
     debug_mode = PDI.set_debug_mode,
     auto_save =  PDI.save_manager.set_auto_save,
     auto_save_interval =  PDI.save_manager.set_auto_save_interval,
+    save_timing = PDI.save_manager.set_save_timing,
     date_format = PDI.ui_manager.set_date_format,
     open_ui_on_end_screen = PDI.set_open_ui_on_end_screen
 }
@@ -78,7 +79,7 @@ mod.get_loaded_session_id = PDI.session_manager.get_loaded_session_id
 
 --Main update loop--
 function mod.update(dt)
-    PDI.save_manager.update()
+    PDI.save_manager.update(dt)
     PDI.coroutine_manager.update()
 end
 
