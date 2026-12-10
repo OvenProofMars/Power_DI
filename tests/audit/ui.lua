@@ -94,6 +94,21 @@ local function card_text(id)
     end
     error('session details did not render as text for ' .. id)
 end
+local function assert_difficulty_bars(card, expected)
+    local count = 0
+    for _, pass in ipairs(card.passes) do
+        local bar = pass.content_id and pass.content_id:match('^difficulty_bar_(%d+)$')
+        if bar then
+            local fill = tonumber(bar) <= expected and 'rect' or 'texture'
+            assert(pass.pass_type == fill, card.name .. ': expected ' .. expected .. ' filled bars')
+            count = count + 1
+        end
+    end
+    assert(count == 5, card.name .. ': missing difficulty bars')
+end
+local first_cards = engine.draw(view)
+assert_difficulty_bars(first_cards.A, 4)
+assert_difficulty_bars(first_cards.B, 5)
 local first_text = card_text('A')
 assert(first_text:find('mloc_session_categorymloc_session_standard', 1, true))
 assert(first_text:find('mloc_session_date2025-12-10', 1, true))
@@ -333,4 +348,37 @@ finish(disk.active.power_di)
 reopened:update(0, 0)
 assert(#pdi.data.save_data.sessions_index == 0 and not disk.active.a and not disk.active.b)
 assert(not engine.draw(reopened).columns_frame)
+
+-- Draw all five tiers, including older archives that only stored the initial challenge.
+local tiers = {
+    {'uprising', 2, 2, 1},
+    {'malice', 3, 3, 2},
+    {'heresy', 4, 4, 3},
+    {'damnation', 5, 4, 4},
+    {'auric', 5, 5, 5},
+    {'legacy_damnation', 5, nil, 4},
+    {'unknown', nil, nil, 0},
+}
+save.update_index(function(draft)
+    for _, tier in ipairs(tiers) do
+        local id = tier[1]
+        local item = header(id)
+        item.difficulty, item.resistance = tier[2], tier[3]
+        draft.sessions[id] = item
+        draft.sessions_index[#draft.sessions_index + 1] = id
+    end
+end)
+finish(disk.active.power_di)
+reopened:update(0, 0)
+local tier_cards = engine.draw(reopened)
+for _, tier in ipairs(tiers) do
+    assert_difficulty_bars(assert(tier_cards[tier[1]], tier[1]), tier[4])
+end
+
+save.update_index(function(draft)
+    draft.sessions.legacy_damnation.mission_data = {category = 'auric'}
+end)
+finish(disk.active.power_di)
+reopened:update(0, 0)
+assert_difficulty_bars(engine.draw(reopened).legacy_damnation, 5)
 reopened:on_exit()

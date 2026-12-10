@@ -14,7 +14,8 @@ local ScriptWorld = require("scripts/foundation/utilities/script_world")
 local PlayerInfo = require("scripts/managers/data_service/services/social/player_info")
 
 local circumstance_templates = require("scripts/settings/circumstance/circumstance_templates")
-local danger_levels = require("scripts/settings/difficulty/danger_settings").danger_levels
+local DangerSettings = require("scripts/settings/difficulty/danger_settings")
+local danger_levels = DangerSettings.danger_levels
 local ScrollbarPassTemplates = require("scripts/ui/pass_templates/scrollbar_pass_templates")
 local DropdownPassTemplates = require("scripts/ui/pass_templates/dropdown_pass_templates")
 local TextInputPassTemplates = require("scripts/ui/pass_templates/text_input_pass_templates")
@@ -3823,7 +3824,27 @@ local mission_category_labels = {
     horde = "loc_horde_title",
 }
 
-local function session_category(session, fallback)
+local function match_danger(challenge, resistance)
+    for _, danger in ipairs(danger_levels) do
+        if challenge == danger.challenge and (resistance == nil or resistance == danger.resistance) then
+            return danger
+        end
+    end
+end
+
+local function session_danger(session)
+    local mission_data = session.mission_data
+    if mission_data and mission_data.category == "auric" then
+        return DangerSettings.danger_levels_by_name.auric
+    end
+    local danger = session.resistance ~= nil and match_danger(session.difficulty, session.resistance)
+    if danger then return danger end
+    if mission_data and mission_data.resistance ~= nil then
+        return match_danger(mission_data.challenge, mission_data.resistance)
+    end
+end
+
+local function session_category(session, fallback, danger)
     local mission_data = session.mission_data
     local category = mission_data and mission_data.category
     if category == "auric" then
@@ -3838,15 +3859,8 @@ local function session_category(session, fallback)
         return localize(category)
     end
 
-    -- The initial challenge alone cannot distinguish Damnation from Auric.
-    local challenge, resistance = session.difficulty, session.resistance
-    if (challenge == nil or resistance == nil) and mission_data then
-        challenge, resistance = mission_data.challenge, mission_data.resistance
-    end
-    for _, danger in ipairs(danger_levels) do
-        if challenge == danger.challenge and resistance == danger.resistance then
-            return mod:localize(danger.is_auric and "mloc_session_auric" or "mloc_session_standard")
-        end
+    if danger then
+        return mod:localize(danger.is_auric and "mloc_session_auric" or "mloc_session_standard")
     end
     if category == "common" or category == "standard" then
         return mod:localize("mloc_session_standard")
@@ -3854,7 +3868,7 @@ local function session_category(session, fallback)
     return fallback
 end
 
-local function session_details_text(session)
+local function session_details_text(session, danger)
     local n_a = mod:localize("mloc_n_a")
     local start_time, end_time = session.start_time, session.end_time
     local has_start = type(start_time) == "number"
@@ -3867,7 +3881,7 @@ local function session_details_text(session)
     local outcome = outcomes[session.outcome] or outcomes[session.status]
 
     return table.concat({
-        mod:localize("mloc_session_category") .. session_category(session, n_a),
+        mod:localize("mloc_session_category") .. session_category(session, n_a, danger),
         mod:localize("mloc_session_date") .. (has_start and os.date(date_format, start_time) or n_a),
         mod:localize("mloc_session_start_time") .. (has_start and os.date("%X", start_time) or n_a),
         mod:localize("mloc_session_duration") .. duration,
@@ -4072,7 +4086,13 @@ ui_manager.setup_sessions = function()
     local session_item_size = scenegraph.sessions_item_inner.size
 
     local function get_item_template(session)
-        local difficulty = session.difficulty or 0
+        local danger = session_danger(session)
+        local mission_data = session.mission_data
+        -- Legacy archives can lack resistance. Use the standard tier for that challenge,
+        -- like the mission board; in particular, challenge 5 alone does not imply Auric.
+        local tier = danger or match_danger(session.difficulty)
+            or (mission_data and match_danger(mission_data.challenge))
+        local difficulty = tier and tier.index or 0
         local item_template = {
             passes = {
                 {   value_id = "location_image",
@@ -4317,7 +4337,7 @@ ui_manager.setup_sessions = function()
                 },
                 {   content_id = "session_info",
                     value_id = "text",
-                    value = session_details_text(session),
+                    value = session_details_text(session, danger),
                     pass_type = "text",
                     style_id = "session_info",
                     style = {
