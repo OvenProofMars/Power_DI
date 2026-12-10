@@ -610,6 +610,34 @@ local function assert_damage(archive, hit, totals)
     end
 end
 
+-- A rejoin can reuse a defender handle for a different unit. The stock report
+-- must still classify the checkpoint's damage and add new damage to the same player.
+local actor_handle, recycled_handle = {}, {}
+utilities.reset_unit_ids()
+local old_actor = utilities.register_unit(actor_handle)
+local old_defender = utilities.register_unit(recycled_handle)
+local resumed_damage = damage_archive('damage-rejoin', {
+    {attacking_unit_uuid = old_actor, attacked_unit_uuid = old_defender, damage = 16, damage_profile_name = 'fixture_blade'},
+})
+local capture = resumed_damage.datasources
+capture.PlayerProfiles[old_actor] = capture.PlayerProfiles.p
+capture.UnitSpawnerManager[old_actor] = capture.UnitSpawnerManager.p
+capture.UnitSpawnerManager[old_defender] = capture.UnitSpawnerManager.rager
+assert_damage(resumed_damage, false, {[MELEE] = '16'})
+utilities.reset_unit_ids()
+local new_actor = utilities.register_unit(actor_handle)
+local unrelated = utilities.register_unit(recycled_handle)
+local new_defender = utilities.register_unit({})
+capture.PlayerProfiles[new_actor] = capture.PlayerProfiles.p
+capture.UnitSpawnerManager[new_actor] = capture.UnitSpawnerManager.p
+capture.UnitSpawnerManager[unrelated] = {unit_name = 'unclassified_unit'}
+capture.UnitSpawnerManager[new_defender] = capture.UnitSpawnerManager.rager
+capture.AttackReportManager[2] = {attacking_unit_uuid = new_actor, attacked_unit_uuid = new_defender,
+    damage = 7, damage_profile_name = 'fixture_blade'}
+local live_damage = fixture.observe(reports.generate_report(resumed_damage, damage_report, true))
+pump(live_damage)
+assert(not live_damage.error and rager_damage(melee_rows(live_damage.value[1].data)) == '23')
+
 local audited_hits = {}
 for name, category in pairs(audited_categories) do
     if category ~= OTHER then

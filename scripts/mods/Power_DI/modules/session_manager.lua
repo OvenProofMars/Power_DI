@@ -54,6 +54,7 @@ session_manager.new = function()
         run_order[id] = next_order
     end
     PDI.datasource_manager.clear_cache()
+    PDI.utilities.reset_unit_ids(session.checkpoint_id)
     session_manager.prepare_session(session)
     local backend_id = mechanism and mechanism:backend_mission_id()
     local data_service = Managers.data_service

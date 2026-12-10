@@ -1,5 +1,5 @@
 local mod = get_mod("Power_DI")
-local utilities = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\utilities]])
+local utilities, get_unit_uuid, get_position, get_gameplay_time, vector_to_string
 local Block = require("scripts/utilities/attack/block")
 local datasource_templates = {}
 local data_locations = {}
@@ -13,10 +13,6 @@ mod.cache.buffs = {}
 
 local ability_types = {"combat_ability", "grenade_ability"}
 local managers_state = Managers.state
-local get_unit_uuid = utilities.get_unit_uuid
-local get_position = utilities.get_position
-local get_gameplay_time = utilities.get_gameplay_time
-local vector_to_string = utilities.vector_to_string
 
 --Function to lookup which data location to use for the buff functions--
 local buff_data_location_lookup = function (class_name)
@@ -317,7 +313,7 @@ local add_network_unit = function(self, unit, game_object_id, is_husk)
     local game_session = managers_state.game_session:game_session()
     local unit_spawner_manager = managers_state.unit_spawner
     local unit_template_name = self._unit_template_network_lookup[go_field(game_session, game_object_id, "unit_template")]
-    local unit_uuid = utilities.get_address(unit)
+    local unit_uuid = utilities.register_unit(unit)
     local unit_name, max_health, owner_unit
     
     if unit_template_name == "player_character" then
@@ -1187,6 +1183,7 @@ datasource_templates = {
                 hook_class = CLASS.UnitSpawnerManager,
                 hook_functions = {
                     _add_network_unit = add_network_unit,
+                    _remove_network_unit = function(_, unit) utilities.unregister_unit(unit) end,
                 },
             },
         },
@@ -1398,7 +1395,14 @@ datasource_templates = {
 
 local output = {
     datasource_templates = datasource_templates,
-    data_locations = data_locations
+    data_locations = data_locations,
+    bind_utilities = function(shared)
+        utilities = shared
+        get_unit_uuid = shared.get_unit_uuid
+        get_position = shared.get_position
+        get_gameplay_time = shared.get_gameplay_time
+        vector_to_string = shared.vector_to_string
+    end,
 }
 
 return output

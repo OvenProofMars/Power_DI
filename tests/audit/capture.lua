@@ -253,5 +253,41 @@ check("timed mood host and receiver", function()
     assert(events[2].time == 12 and events[2].mood_type == "suppression_low")
 end)
 
+check("recycled handles do not overwrite captured unit metadata", function()
+    GameSession = {
+        game_object_field = function() return 1 end,
+        has_game_object_field = function(_, _, field) return field == "breed_id" end,
+    }
+    ScriptUnit = {has_extension = noop}
+    Managers.state.game_session = {game_session = noop}
+    NetworkLookup.breed_names = {"first_breed"}
+    local spawner = {_unit_template_network_lookup = {"minion"}}
+    local class = CLASS.UnitSpawnerManager
+    local function hit()
+        CLASS.AttackReportManager.add_attack_result({}, {name = "fixture"}, enemy, actor, nil, nil, false, 1)
+        return rows.AttackReportManager[#rows.AttackReportManager].attacked_unit_uuid
+    end
+    class._add_network_unit(spawner, enemy, enemy.id, true)
+    local original = hit()
+    assert(rows.UnitSpawnerManager[original].unit_name == "first_breed")
+    class._remove_network_unit(spawner, enemy)
+    local game_object_id = enemy.id
+    enemy.id = nil
+    assert(not uuid(enemy))
+    enemy.id = game_object_id
+    NetworkLookup.breed_names[1] = "second_breed"
+    class._add_network_unit(spawner, enemy, enemy.id, true)
+    local respawn = hit()
+    assert(respawn ~= original and rows.UnitSpawnerManager[respawn].unit_name == "second_breed")
+
+    PDI.utilities.reset_unit_ids()
+    NetworkLookup.breed_names[1] = "third_breed"
+    class._add_network_unit(spawner, enemy, enemy.id, true)
+    local rejoin = hit()
+    assert(rejoin ~= original and rejoin ~= respawn)
+    assert(rows.UnitSpawnerManager[rejoin].unit_name == "third_breed")
+    assert(rows.UnitSpawnerManager[original].unit_name == "first_breed")
+end)
+
 fixture.parse("modules/datasource_manager.lua", "templates/datasource_templates.lua")
 assert(#failures == 0, table.concat(failures, "\n"))

@@ -174,6 +174,9 @@ local large_string = string.rep('chunked ', 20000)
 sources.Events[1] = {id = 'before deadline', message = large_string, data = {[7] = true, empty = {}}}
 for i = 2, 700 do sources.Events[i] = {id = i, amount = i / 2} end
 record_keyed(sources, 'UnitSpawnerManager', 'unit', {type = 'first'})
+local recycled_unit = {}
+local original_unit_id = utilities.register_unit(recycled_unit)
+record_keyed(sources, 'UnitSpawnerManager', original_unit_id, {type = 'before restart'})
 sources.PlayerProfiles.player = {name = 'old profile'}
 owner.datasets.derived = {{id = 'cached'}}
 now = 29.9
@@ -254,6 +257,9 @@ assert(settle_read(fixture.observe(save.init(PDI))) == 'ready')
 owner = sessions.resume_or_create_session()
 fixture.pump()
 assert(owner.info.resumed and #owner.datasources.Events == 702 and not disk.active.a)
+local resumed_unit_id = utilities.register_unit(recycled_unit)
+assert(resumed_unit_id ~= original_unit_id and owner.datasources.UnitSpawnerManager[original_unit_id].type == 'before restart')
+record_keyed(owner.datasources, 'UnitSpawnerManager', resumed_unit_id, {type = 'after restart'})
 owner.datasources.Events[703] = {id = 'after resume'}
 record_keyed(owner.datasources, 'UnitSpawnerManager', 'unit', nil)
 now = 156
