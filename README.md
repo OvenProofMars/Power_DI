@@ -123,6 +123,7 @@ Mod settings screen
 * Auto save. Saves new mission events in small chunks over several updates. A checkpoint becomes recoverable only after all of its chunks are saved; an interrupted write leaves the previous checkpoint available. Completed missions still use the standard archive.
   Checkpoint files are reused after the completed archive and its index update succeed, or when you delete an unfinished session. If the pool is full, Power DI keeps existing recovery data instead of overwriting it. Older checkpoint files are not deleted.
   When you move on to a different mission, Power DI can save an abandoned checkpoint as a regular, still-unfinished archive and free its bank. It does this during mission initialization or on a results/menu screen, deferring work if gameplay starts first. Rejoining the same mission leaves its checkpoint in place.
+  On startup, Power DI restores missing Sessions entries for committed checkpoints left by older versions and frees unindexed banks that have no committed checkpoint. It does not reuse an unreadable bank.
 * Auto save interval. Interval between auto saves, in seconds.
 * Save timing. Off by default. When enabled, search the Darktide console log for `Save timing`. Compare snapshot cloning, index preparation, and native start/poll/close costs (milliseconds). `token_wait` is elapsed time, not time spent blocking the game; `update_dt_peak` is the longest update interval observed while polling.
   For chunked autosaves, compare `prepare` (assembling a chunk) with `native_start` (submitting it to Stingray).

@@ -9,6 +9,7 @@ local publications = setmetatable({}, {__mode = "k"})
 local live_tokens = setmetatable({}, {__mode = "k"})
 local archive_tokens = setmetatable({}, {__mode = "k"})
 local retired_checkpoints = setmetatable({}, {__mode = "k"})
+local recoverable_bases = setmetatable({}, {__mode = "k"})
 local archive_job, archive_window, archive_attempts
 local initial_history
 
@@ -230,6 +231,15 @@ local function reconcile_session(session, archive)
     PDI.dataset_manager.invalidate_session(session)
     if archive.checkpoint_archived then retired_checkpoints[session] = archive.checkpoint_id end
     session.resumed_checkpoint = PDI.checkpoint_manager.resume(session, archive)
+    recoverable_bases[session] = true
+    local header = PDI.data.save_data.sessions[session.info.session_id]
+    local owner = header and header.checkpoint_id
+    if not session.resumed_checkpoint and owner
+        and (not archive.checkpoint_archived or owner ~= archive.checkpoint_id)
+        and PDI.checkpoint_manager.owns_bank(owner) then
+        -- A crash before the first manifest must not strand the existing indexed lease.
+        session.checkpoint_id = owner
+    end
 end
 
 local function insert_ordered(draft, id)
@@ -266,18 +276,12 @@ local function save_recording(session, checkpoint)
                 initial_history[existing] = true
             end
         end
-        local info = publish and PDI.utilities.safe_clone(session.info)
-        local saved
-        if checkpoint then
-            saved = PDI.checkpoint_manager.save(session, current)
-        else
-            saved = PDI.save_manager.save(id, session, "session")
-        end
-        if not publish then return saved end
-        return saved:next(function(success)
-            if not success or token(id) ~= captured_token then return false end
+        if not publish then return PDI.checkpoint_manager.save(session, current) end
+        local info = PDI.utilities.safe_clone(session.info)
+        local function publish_header(success)
+            if not success or not current() then return false end
             return PDI.save_manager.update_index(function(draft)
-                if token(id) ~= captured_token then return end
+                if not current() then return end
                 info.mission_data = PDI.utilities.safe_clone(session.info.mission_data)
                 PDI.checkpoint_manager.release(draft, retired_checkpoints[session])
                 if info.end_time then
@@ -288,12 +292,29 @@ local function save_recording(session, checkpoint)
                 draft.sessions[id] = info
                 insert_ordered(draft, id)
             end)
+        end
+        if not checkpoint then
+            return PDI.save_manager.save(id, session, "session"):next(function(success)
+                if success then recoverable_bases[session] = true end
+                return publish_header(success)
+            end)
+        end
+        -- Normally the entry save has already supplied a base. If it failed, seed a small
+        -- valid archive rather than copying all captured events on a gameplay frame.
+        local base = recoverable_bases[session] and PDI.promise.resolved(true)
+            or PDI.save_manager.save(id, {info = info, datasources = {}, checkpoint_id = session.checkpoint_id}, "checkpoint_base")
+        return base:next(function(success)
+            if success then recoverable_bases[session] = true end
+            return publish_header(success)
+        end):next(function(published)
+            if not published or not current() then return false end
+            return PDI.checkpoint_manager.save(session, current)
         end)
     end
     local previous = publications[session]
     local publication
     if checkpoint and previous then
-        -- Let the entry's index write settle before deciding whether the manifest must publish the first header.
+        -- Wait for the entry's header write before reserving any checkpoint storage.
         publication = recovery:next(function()
             return previous:next(persist, persist)
         end)

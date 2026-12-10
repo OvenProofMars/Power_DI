@@ -625,9 +625,20 @@ local c_prefix = 'pdi_checkpoint_pool_1_'
 assert(not app_disk.active.power_di, 'failed mission payload cannot publish a header')
 assert(clock_reads == clock_reads_before_app and #timing_lines == 0, 'disabled timing must not read the clock or write logs')
 
--- A checkpoint can publish the first header when the entry save failed, including retrying a failed index write.
+-- If the entry archive failed, a small base and an indexed header must precede any lease.
 now = now + 31
 app_pump()
+app_pump()
+local checkpoint_base = app_complete('c')
+assert(not next(checkpoint_base.data.datasources))
+local failed_header = app_complete('power_di', nil, 'first header write failed')
+assert(failed_header.data.sessions.C and not next(failed_header.data.checkpoint_banks or {}))
+assert(not app_disk.files.power_di.sessions.C)
+now = now + 31
+app_pump()
+local indexed_checkpoint = app_complete('power_di')
+assert(indexed_checkpoint.data.sessions.C.checkpoint_id == checkpoint_base.data.checkpoint_id)
+assert(not next(indexed_checkpoint.data.checkpoint_banks or {}))
 app_pump()
 app_complete('power_di', nil, 'reservation write failed')
 local after_failed_reservation = #app_disk.started
@@ -637,33 +648,28 @@ assert(mod.errors[#mod.errors]:find('reservation write failed', 1, true), mod.er
 now = now + 31
 app_pump()
 app_pump()
-app_complete('power_di')
+local reserved = app_complete('power_di')
+assert(reserved.data.checkpoint_banks['1'] == reserved.data.sessions.C.checkpoint_id)
+local before_first_manifest = utilities.safe_clone(app_disk.files)
 mod.settings.save_timing = true
 mod.on_setting_changed('save_timing')
 app_pump()
 app_pump(0.048)
 app_complete(c_prefix .. 'manifest_2')
-local failed_index = app_complete('power_di', nil, 'index write failed')
-assert(failed_index.data.sessions.C)
-assert(#timing_lines == 2 and timing_lines[1]:find('[checkpoint_manifest] ok', 1, true))
+assert(#timing_lines == 1 and timing_lines[1]:find('[checkpoint_manifest] ok', 1, true))
 assert(timing_lines[1]:find('prepare=0.25 clone=0.00', 1, true)
     and timing_lines[1]:find('native_start=0.25', 1, true))
 assert(timing_lines[1]:find('poll_peak=0.25', 1, true) and timing_lines[1]:find('native_close=0.25', 1, true))
 assert(timing_lines[1]:find('token_wait=64.00', 1, true) and timing_lines[1]:find('update_dt_peak=48.00', 1, true))
-assert(timing_lines[2]:find('[index] write_failed', 1, true) and timing_lines[2]:find('index_prepare=0.25', 1, true))
 mod.settings.save_timing = false
 mod.on_setting_changed('save_timing')
 local reads_when_disabled = clock_reads
-now = now + 31
-app_pump()
-app_pump()
-app_complete(c_prefix .. 'manifest_1')
-local recovered_index = app_complete('power_di')
-assert(table.concat(recovered_index.data.sessions_index, ',') == 'oldA,oldB,C')
-assert(clock_reads == reads_when_disabled and #timing_lines == 2)
+assert(table.concat(app_disk.files.power_di.sessions_index, ',') == 'oldA,oldB,C')
+assert(not app_disk.active.power_di)
 exit()
 app_complete('c')
 app_complete('power_di')
+assert(clock_reads == reads_when_disabled and #timing_lines == 1)
 
 Managers.state.difficulty = {
     get_initial_challenge = function() return 5 end,
@@ -725,7 +731,7 @@ for _, token in ipairs(app_disk.started) do assert(not token.filename:find('^aut
 
 -- Restart after a committed checkpoint. A different mission may consolidate it, but only outside the run.
 app_disk = fixture.install_save_system()
-app_disk.files = table.clone(crashed_files)
+app_disk.files = utilities.safe_clone(crashed_files)
 mod.settings.open_ui_on_end_screen = false
 fixture.load('Power_DI.lua')
 local function until_archive_io(ready)
@@ -820,3 +826,42 @@ app_disk:complete(assert(app_disk.active.a))
 app_pump()
 assert(#app_disk.started == resume_reads + 1 and app_disk.active.a.kind == 'save')
 assert(app_disk.active.a.data.info.resumed and #app_disk.active.a.data.datasources.Events == 700)
+
+-- A restart after leasing but before the first manifest must reuse the indexed lease.
+app_disk = fixture.install_save_system()
+app_disk.files = before_first_manifest
+Managers.state.game_mode = nil
+fixture.load('Power_DI.lua')
+until_archive_io(function() return mod.get_loaded_session_id() == 'C' and not next(app_disk.active) end)
+local original_lease = assert(app_disk.files.power_di.checkpoint_banks['1'])
+enter('C')
+local resumed_c = app_complete('c')
+assert(resumed_c.data.checkpoint_id == original_lease and resumed_c.data.info.resumed)
+app_complete('power_di')
+now = now + 31
+app_pump()
+app_pump()
+local first_c = app_complete(c_prefix .. 'manifest_2')
+assert(first_c.data.checkpoint_id == original_lease and not app_disk.active.power_di)
+
+-- Upgrade old saves: reindex a committed orphan and release a staging-only one.
+app_disk = fixture.install_save_system()
+app_disk.files = utilities.safe_clone(crashed_files)
+local old_pool = app_disk.files.power_di
+old_pool.sessions.A = nil
+old_pool.sessions_index = {}
+app_disk.files.a = nil
+old_pool.checkpoint_banks['2'] = 'staging-only'
+old_pool.checkpoint_banks['3'] = 'unreadable'
+app_disk.files.pdi_checkpoint_pool_2_manifest_2 = app_disk.files[prefix .. 'manifest_2']
+Managers.state.game_mode = nil
+fixture.load('Power_DI.lua')
+app_disk:complete(assert(app_disk.active.power_di))
+app_pump()
+app_complete('pdi_checkpoint_pool_3_manifest_1', nil, 'manifest read failed')
+until_archive_io(function() return app_disk.active.power_di and app_disk.active.power_di.kind == 'save' end)
+local repaired = app_complete('power_di')
+assert(repaired.data.sessions_index[1] == 'A' and repaired.data.sessions.A.checkpoint_id == abandoned_owner)
+assert(repaired.data.checkpoint_banks['1'] == abandoned_owner and not repaired.data.checkpoint_banks['2'])
+assert(repaired.data.checkpoint_banks['3'] == 'unreadable')
+until_archive_io(function() return mod.get_loaded_session_id() == 'A' and not next(app_disk.active) end)

@@ -310,7 +310,16 @@ save_manager.init = function(input_table)
                 mod:error("Power DI could not save migrated session index: %s", tostring(err))
             end)
         end
-        load_archive()
+        local repair = PDI.checkpoint_manager.repair_unindexed_banks(data)
+        if repair then
+            repair:next(load_archive, function(err)
+                local message = type(err) == "table" and err.message or err
+                mod:error("Power DI could not repair unindexed checkpoint banks: %s", tostring(message))
+                load_archive()
+            end)
+        else
+            load_archive()
+        end
     end, function(err)
         if save_manager.is_missing(err) then
             set_storage_state("ready")

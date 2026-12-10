@@ -53,13 +53,26 @@ manager.reclaim = function(id)
     end)
 end
 
+local function has_indexed_owner(data, session_id, owner)
+    local header = data.sessions[session_id]
+    if not header or header.checkpoint_id ~= owner then return false end
+    for _, indexed in ipairs(data.sessions_index) do
+        if indexed == session_id then return true end
+    end
+    return false
+end
+
 local function reserve(job)
     local id = job.session.checkpoint_id
+    local session_id = job.session.info.session_id
     local bank = find_bank(PDI.data.save_data.checkpoint_banks, id)
     if bank then job.bank = bank; return end
     job.waiting = true
     PDI.save_manager.update_index(function(draft)
         if not job.current() or active ~= job then return end
+        if not has_indexed_owner(draft, session_id, id) then
+            error("Cannot reserve checkpoint storage without an indexed session")
+        end
         bank = find_bank(draft.checkpoint_banks, id)
         if bank then return end
         local banks = table.clone(draft.checkpoint_banks or {})
@@ -272,13 +285,80 @@ local function read_manifest(id, session_id, slot, bank)
             or not nonnegative_integer(data.generation) or data.generation == 0 or slot_for(data.generation) ~= slot
             or not nonnegative_integer(data.journal_pages) or not nonnegative_integer(data.snapshot_pages)
             or (bank and (data.journal_pages > JOURNAL_LIMIT or data.snapshot_pages > SNAPSHOT_LIMIT))
-            or type(data.info) ~= "table" or data.info.session_id ~= session_id or data.info.end_time then
+            or type(data.info) ~= "table" or type(data.info.session_id) ~= "string" or data.info.session_id == ""
+            or (session_id and data.info.session_id ~= session_id) or data.info.end_time then
             return {error = "Invalid Power DI checkpoint manifest"}
         end
         return {manifest = data}
     end, function(err)
         if PDI.save_manager.is_missing(err) then return {} end
         return {error = err}
+    end)
+end
+
+local function newest_manifests(results)
+    local first, second = results[1].manifest, results[2].manifest
+    if not first or (second and second.generation > first.generation) then first, second = second, first end
+    return first, second
+end
+
+local function repair_orphan(draft, change)
+    local manifest = change.manifest
+    if not manifest then
+        -- No matching committed manifest; any remaining pages are staging data.
+        manager.release(draft, change.owner)
+        return
+    end
+    local id = manifest.info.session_id
+    local header = draft.sessions[id]
+    if header and header.checkpoint_id ~= change.owner then
+        mod:error("Power DI kept checkpoint bank %s: session %s already exists", manifest.bank, id)
+        return
+    end
+    if has_indexed_owner(draft, id, change.owner) then return end
+    if not header then
+        header = table.clone(manifest.info)
+        header.checkpoint_id = change.owner
+        draft.sessions[id] = header
+    end
+    draft.sessions_index[#draft.sessions_index + 1] = id
+end
+
+manager.repair_unindexed_banks = function(data)
+    local banks = data.checkpoint_banks
+    if not banks or not next(banks) then return end
+    local indexed = {}
+    for _, id in ipairs(data.sessions_index) do
+        local owner = data.sessions[id].checkpoint_id
+        if type(owner) == "string" then indexed[owner] = true end
+    end
+    local probes = {}
+    for i = 1, BANK_COUNT do
+        local bank = tostring(i)
+        local owner = banks[bank]
+        if owner and not indexed[owner] then
+            probes[#probes + 1] = PDI.promise.all(read_manifest(owner, nil, 1, bank),
+                read_manifest(owner, nil, 2, bank)):next(function(results)
+                local manifest = newest_manifests(results)
+                if manifest then return {owner = owner, manifest = manifest} end
+                local err = results[1].error or results[2].error
+                if not err then return {owner = owner} end
+                mod:error("Power DI kept unreadable checkpoint bank %s: %s", bank, tostring(err))
+                return false
+            end)
+        end
+    end
+    if #probes == 0 then return end
+    return PDI.promise.all(unpack(probes)):next(function(results)
+        for _, repair in ipairs(results) do
+            if repair then
+                return PDI.save_manager.update_index(function(draft)
+                    for _, change in ipairs(results) do
+                        if change then repair_orphan(draft, change) end
+                    end
+                end)
+            end
+        end
     end)
 end
 
@@ -328,8 +408,7 @@ end
 local function load_checkpoint(id, session_id, bank, allowed)
     return PDI.promise.all(read_manifest(id, session_id, 1, bank), read_manifest(id, session_id, 2, bank)):next(function(results)
         if allowed and not allowed() then return false end
-        local first, second = results[1].manifest, results[2].manifest
-        if not first or (second and second.generation > first.generation) then first, second = second, first end
+        local first, second = newest_manifests(results)
         if first then
             if not second then return restore(first, allowed) end
             return restore(first, allowed):catch(function() return restore(second, allowed) end)
