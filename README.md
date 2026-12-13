@@ -76,6 +76,8 @@ The following report templates are available by default:
 * Player suppression report
 * Tagging report
 
+Most reports describe what the local game process observed, not a complete server-side record. See [Darktide role scopes and capture coverage](docs/darktide-role-scopes.md) for client, self-host, and dedicated-server behavior.
+
 ## Dataset templates
 The following dataset templates are available by default:
 * Attack reports

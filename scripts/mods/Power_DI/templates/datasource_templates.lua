@@ -79,57 +79,40 @@ local rpc_player_suppressed = function (self, channel_id, unit_id, num_suppressi
 
     output_table[#output_table+1] = temp_table
 end
+local function record_interaction(output, event, interaction_type, interactee_unit, is_level_unit, interactor_unit, result, capture_scope)
+    output[#output + 1] = {
+        time = get_gameplay_time(),
+        event = event,
+        interaction_type = interaction_type,
+        interactor_unit_uuid = get_unit_uuid(interactor_unit),
+        interactor_unit_position = get_position(interactor_unit),
+        interactee_unit_uuid = get_unit_uuid(interactee_unit),
+        interactee_unit_position = get_position(interactee_unit),
+        is_level_unit = is_level_unit,
+        result = result,
+        capture_scope = capture_scope,
+    }
+end
 local rpc_interaction_started = function (self, channel_id, unit_id, is_level_unit, interactor_game_object_id)
-    local output_table = data_locations.InteracteeSystem()
-    local active_interactions = mod.cache.active_interactions
-    local unit_spawner_manager = managers_state.unit_spawner
-    local interactor_unit = unit_spawner_manager:unit(interactor_game_object_id, false)
-    local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
-    local extension = self._unit_to_extension_map[interactee_unit]
-    local interaction_type = extension:interaction_type()
-
-    active_interactions[interactee_unit] = interactor_unit
-    
-    local temp_table ={}
-
-    temp_table.time = get_gameplay_time()
-    temp_table.event = "interaction_started"
-    temp_table.interaction_type = interaction_type
-    temp_table.interactor_unit_uuid = get_unit_uuid(interactor_unit)
-    temp_table.interactor_unit_position = get_position(interactor_unit)
-    temp_table.interactee_unit_uuid = get_unit_uuid(interactee_unit)
-    temp_table.interactee_unit_position = get_position(interactee_unit)
-    temp_table.is_level_unit = is_level_unit
-
-    output_table[#output_table+1] = temp_table
+    local unit_spawner = managers_state.unit_spawner
+    local interactor = unit_spawner:unit(interactor_game_object_id, false)
+    local interactee = unit_spawner:unit(unit_id, is_level_unit)
+    local extension = self._unit_to_extension_map[interactee]
+    record_interaction(data_locations.InteracteeSystem(), "interaction_started", extension:interaction_type(),
+        interactee, is_level_unit, interactor)
+    mod.cache.active_interactions[interactee] = interactor
 end
 local rpc_interaction_stopped = function (self, channel_id, unit_id, is_level_unit, interactor_game_object_id, result)
-    local output_table = data_locations.InteracteeSystem()
-    local active_interactions = mod.cache.active_interactions
-    local unit_spawner_manager = managers_state.unit_spawner
-    local interactee_unit = unit_spawner_manager:unit(unit_id, is_level_unit)
-    local interactor_unit
+    local unit_spawner = managers_state.unit_spawner
+    local interactee = unit_spawner:unit(unit_id, is_level_unit)
+    local interactor
     if interactor_game_object_id ~= -1 then
-        interactor_unit = unit_spawner_manager:unit(interactor_game_object_id, false)
+        interactor = unit_spawner:unit(interactor_game_object_id, false)
     end
-    local extension = self._unit_to_extension_map[interactee_unit]
-    local interaction_type = extension:interaction_type()
-
-    active_interactions[interactee_unit] = nil
-
-    local temp_table ={}
-
-    temp_table.time = get_gameplay_time()
-    temp_table.event = "interaction_stopped"
-    temp_table.interaction_type = interaction_type
-    temp_table.interactor_unit_uuid = get_unit_uuid(interactor_unit)
-    temp_table.interactor_unit_position = get_position(interactor_unit)
-    temp_table.interactee_unit_uuid = get_unit_uuid(interactee_unit)
-    temp_table.interactee_unit_position = get_position(interactee_unit)
-    temp_table.is_level_unit = is_level_unit
-    temp_table.result = NetworkLookup.interaction_result[result]
-
-    output_table[#output_table+1] = temp_table
+    local extension = self._unit_to_extension_map[interactee]
+    record_interaction(data_locations.InteracteeSystem(), "interaction_stopped", extension:interaction_type(),
+        interactee, is_level_unit, interactor, NetworkLookup.interaction_result[result])
+    mod.cache.active_interactions[interactee] = nil
 end
 local rpc_interaction_set_missing_player = function (self, channel_id, unit_id, is_level_unit, is_missing)
     local output_table = data_locations.InteracteeSystem()
@@ -320,7 +303,7 @@ local add_network_unit = function(self, unit, game_object_id, is_husk)
         local owner_peer_id = go_field(game_session, game_object_id, "owner_peer_id")     
         local local_player_id = go_field(game_session, game_object_id, "local_player_id")
         local player_target = owner_peer_id and Managers.player:player(owner_peer_id, local_player_id)
-        if player_target:is_human_controlled() then
+        if player_target and player_target:is_human_controlled() then
             local player_profile = player_target:profile()
             local profile_snapshot = utilities.copy(player_profile)
             unit_name = player_profile and player_profile.name
@@ -1388,6 +1371,9 @@ datasource_templates = {
             },
         },
     },
+    {   name = "AuthorityPlayerBuffEvents",
+        hook_templates = {},
+    },
     {   name = "Players",
     hook_templates = {},
 },
@@ -1396,6 +1382,7 @@ datasource_templates = {
 local output = {
     datasource_templates = datasource_templates,
     data_locations = data_locations,
+    record_interaction = record_interaction,
     bind_utilities = function(shared)
         utilities = shared
         get_unit_uuid = shared.get_unit_uuid

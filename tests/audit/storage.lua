@@ -871,3 +871,30 @@ assert(repaired.data.sessions_index[1] == 'A' and repaired.data.sessions.A.check
 assert(repaired.data.checkpoint_banks['1'] == abandoned_owner and not repaired.data.checkpoint_banks['2'])
 assert(repaired.data.checkpoint_banks['3'] == 'unreadable')
 until_archive_io(function() return mod.get_loaded_session_id() == 'A' and not next(app_disk.active) end)
+
+-- A dedicated authority can record and save without a UI service.
+DEDICATED_SERVER = true
+Managers.ui = nil
+Managers.state.game_mode = nil
+Managers.state.game_session = {is_server = function() return true end, is_host = function() return true end}
+app_disk = fixture.install_save_system()
+mod.settings.open_ui_on_end_screen = true
+fixture.load('Power_DI.lua')
+app_complete('power_di', nil, SaveSystem.NOT_FOUND)
+enter('dedicated')
+app_complete('dedicated')
+app_complete('power_di')
+local extension = {_is_server = true, interaction_type = function() return 'rescue' end}
+CLASS.InteracteeExtension.stopped(extension, 'success', nil)
+outcome = 'won'
+mod.on_game_state_changed('enter', 'StateGameScore')
+app_pump()
+CLASS.InteracteeExtension.stopped(extension, 'success', nil)
+local archive = app_complete('dedicated')
+local interactions = archive.data.datasources.InteracteeSystem
+assert(#interactions == 1 and interactions[1].interaction_type == 'rescue'
+    and interactions[1].result == 'success' and interactions[1].capture_scope == 'authority')
+assert(archive.data.info.outcome == 'won')
+app_complete('power_di')
+mod.open_pdi_view()
+mod.toggle_force_report_generation()

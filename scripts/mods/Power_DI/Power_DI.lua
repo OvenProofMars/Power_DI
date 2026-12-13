@@ -13,7 +13,11 @@ PDI.datasource_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\
 PDI.dataset_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\dataset_manager]])
 PDI.report_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\report_manager]])
 PDI.lookup_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\lookup_manager]])
-PDI.ui_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\ui_manager]])
+local ui_manager
+if not DEDICATED_SERVER then
+    ui_manager = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\ui_manager]])
+    PDI.ui_manager = ui_manager
+end
 
 local debug = mod:get("debug_mode")
 --Function to set debug mode--
@@ -48,7 +52,7 @@ local setting_functions = {
     auto_save =  PDI.save_manager.set_auto_save,
     auto_save_interval =  PDI.save_manager.set_auto_save_interval,
     save_timing = PDI.save_manager.set_save_timing,
-    date_format = PDI.ui_manager.set_date_format,
+    date_format = ui_manager and ui_manager.set_date_format,
     open_ui_on_end_screen = PDI.set_open_ui_on_end_screen
 }
 
@@ -65,11 +69,11 @@ PDI.datasource_manager.init(PDI)
 PDI.dataset_manager.init(PDI)
 PDI.report_manager.init(PDI)
 PDI.session_manager.init(PDI)
-PDI.ui_manager.init(PDI)
+if ui_manager then ui_manager.init(PDI) end
 PDI.data.session_data = {info = {session_id = "local"}, datasources = {}}
 PDI.session_manager.prepare_session(PDI.data.session_data)
 PDI.save_manager.init(PDI):next(function(state)
-    if state == "ready" then
+    if state == "ready" and ui_manager then
         mod:notify(mod:localize("mloc_notification_save_files_loaded"))
     end
 end)
@@ -119,20 +123,23 @@ function mod.on_game_state_changed(status, state_name)
         if session.info.session_id ~= "local" then last_mission_id = session.info.session_id end
         PDI.datasource_manager.activate_hooks()
         mod:enable_all_hooks()
+        PDI.datasource_manager.authority_capture.start(session)
     elseif state_name == "GameplayStateRun" and status == "exit" then
+        PDI.datasource_manager.authority_capture.stop()
         local owner = PDI.session_manager.get_recording_or_recent()
         if owner and PDI.session_manager.is_recording(owner) then
             mod:disable_all_hooks()
             PDI.session_manager.finish_recording(owner.info.outcome or "ended")
         end
     elseif state_name == "StateGameScore" and status == "enter" then
+        PDI.datasource_manager.authority_capture.stop()
         local owner = PDI.session_manager.get_recording_or_recent()
         if PDI.session_manager.is_recording(owner) then mod:disable_all_hooks() end
         local mechanism = Managers.mechanism
         local outcome = mechanism and mechanism:end_result()
         PDI.session_manager.finalize_score(outcome)
-        if open_ui_on_end_screen then
-            PDI.ui_manager.open_view()
+        if open_ui_on_end_screen and ui_manager then
+            ui_manager.open_view()
         end
     end
     if previous_state_name == "StateTitle" and state_name == "StateMainMenu" then
@@ -147,7 +154,7 @@ end)
 
 --Toggle the PDI UI--
 function mod.open_pdi_view()
-    PDI.ui_manager.toggle_view()
+    if ui_manager then ui_manager.toggle_view() end
 end
 
 --Dump data for debugging--
@@ -176,7 +183,8 @@ end
 
 --Function to toggle forcing report generation, avoiding cache
 function mod.toggle_force_report_generation()
-    local new_state = PDI.ui_manager.toggle_force_report_generation()
+    if not ui_manager then return end
+    local new_state = ui_manager.toggle_force_report_generation()
     local state_string = new_state and "mloc_enabled" or "mloc_disabled"
     mod:notify(mod:localize("mloc_notification_toggle_force_report_generation").." "..mod:localize(state_string))
 end

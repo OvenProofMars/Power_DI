@@ -138,8 +138,17 @@ function mod:error(format, ...) self.errors[#self.errors + 1] = string.format(fo
 function mod:notify(message) self.notifications[#self.notifications + 1] = message end
 function mod:register_view() end
 local enabled = true
-function mod:enable_all_hooks() enabled = true end
+local disabled_hooks = {}
+function mod:enable_all_hooks()
+    enabled = true
+    table.clear(disabled_hooks)
+end
 function mod:disable_all_hooks() enabled = false end
+function mod:hook_disable(object, method)
+    assert(self.hook_counts[object][method], method)
+    if not disabled_hooks[object] then disabled_hooks[object] = {} end
+    disabled_hooks[object][method] = true
+end
 
 function mod:hook(object, method, handler)
     local original = assert(object[method], method)
@@ -147,7 +156,8 @@ function mod:hook(object, method, handler)
     self.hook_counts[object] = object_counts
     object_counts[method] = (object_counts[method] or 0) + 1
     object[method] = function(...)
-        if enabled then return handler(original, ...) end
+        local disabled = disabled_hooks[object]
+        if enabled and not (disabled and disabled[method]) then return handler(original, ...) end
         return original(...)
     end
 end

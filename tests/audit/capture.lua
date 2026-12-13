@@ -87,6 +87,24 @@ end
 CLASS.PlayerHuskVisualLoadoutExtension.rpc_player_unequip_item_from_slot = function(self)
     self._equipment.slot_primary.item = nil
 end
+local function interaction_started(self, actor)
+    self.actor = actor
+end
+local function interaction_stopped(self, result, actor)
+    self.actor, self.outcome = actor, result
+    return nil, result
+end
+CLASS.InteracteeExtension.started = interaction_started
+CLASS.InteracteeExtension.stopped = interaction_stopped
+CLASS.PlayerInteracteeExtension.started = interaction_started
+CLASS.PlayerInteracteeExtension.stopped = interaction_stopped
+function CLASS.InteracteeSystem:rpc_interaction_stopped(_, id, is_level, actor_id, result)
+    local extension = self._unit_to_extension_map[unit_spawner:unit(id, is_level)]
+    if extension.stopped then
+        local actor = actor_id ~= -1 and unit_spawner:unit(actor_id) or nil
+        return extension:stopped(NetworkLookup.interaction_result[result], actor)
+    end
+end
 local mood_original_calls = 0
 CLASS.PlayerUnitMoodExtension.add_timed_mood = function() mood_original_calls = mood_original_calls + 1 end
 function CLASS.PlayerUnitMoodExtension:rpc_trigger_timed_mood(_, _, mood)
@@ -287,6 +305,117 @@ check("recycled handles do not overwrite captured unit metadata", function()
     assert(rejoin ~= original and rejoin ~= respawn)
     assert(rows.UnitSpawnerManager[rejoin].unit_name == "third_breed")
     assert(rows.UnitSpawnerManager[original].unit_name == "first_breed")
+end)
+
+check("player spawn keeps basic metadata when player lookup is not ready", function()
+    GameSession.game_object_field = function(_, _, field)
+        if field == "health" then return 100 end
+        return 1
+    end
+    GameSession.has_game_object_field = function(_, _, field) return field == "health" end
+    CLASS.UnitSpawnerManager._add_network_unit({_unit_template_network_lookup = {"player_character"}}, actor, actor.id, true)
+    local key = uuid(actor)
+    assert(rows.UnitSpawnerManager[key].max_health == 100)
+    assert(rows.UnitSpawnerManager[key].unit_template_name == "player_character" and not rows.PlayerProfiles[key])
+end)
+
+check("authority capture follows the live host and never echoes a client receive", function()
+    local game_session = {
+        is_server = function(self) return self.server end,
+        is_host = function(self) return self.host end,
+    }
+    Managers.state.game_session = game_session
+    local authority = PDI.datasource_manager.authority_capture
+    local function segment()
+        local session = {}
+        PDI.data.session_data = session
+        PDI.datasource_manager.add_datasources(session)
+        mod:enable_all_hooks()
+        authority.start(session)
+        return session.datasources
+    end
+    local function interaction(class, device, is_level)
+        return setmetatable({_unit = device, _is_level_unit = is_level, _is_server = true,
+            interaction_type = function() return "use" end}, {__index = class})
+    end
+    local target = interaction(CLASS.InteracteeExtension, level_device, true)
+    local player = interaction(CLASS.PlayerInteracteeExtension, replier)
+    local receiver = setmetatable({_unit_to_extension_map = {[level_device] = target}}, {__index = CLASS.InteracteeSystem})
+    local buffs = setmetatable({_unit = actor, _is_server = true, __class_name = "PlayerUnitBuffExtension"},
+        {__index = CLASS.PlayerUnitBuffExtension})
+    local buff = {
+        template_name = function() return "fixture_buff" end,
+        instance_id = function() return 7 end,
+        stack_count = function() return 2 end,
+        item_slot_name = function() return "slot_primary" end,
+        additional_arguments = function() return {from_talent = "original_talent"} end,
+    }
+
+    -- Unknown or stale server flag without a live host is insufficient.
+    game_session.server = true
+    local client = segment()
+    target:stopped("success", actor)
+    buffs:_on_add_buff(buff)
+    assert(target.outcome == "success" and #client.InteracteeSystem == 0 and #client.AuthorityPlayerBuffEvents == 0)
+    assert(not mod.hook_counts[CLASS.InteracteeExtension] and not mod.hook_counts[CLASS.PlayerUnitBuffExtension]._on_add_buff)
+
+    game_session.host = true
+    local host_rows = segment()
+    target:started(actor)
+    target.interaction_type = function() return "none" end
+    local first, outcome = target:stopped("success", actor)
+    player:stopped("cancelled", nil)
+    assert(first == nil and outcome == "success" and target.actor == actor)
+    local events = host_rows.InteracteeSystem
+    assert(#events == 3 and events[1].event == "interaction_started" and events[2].result == "success")
+    assert(events[2].interaction_type == "use", "the target context can change before stop")
+    assert(events[2].is_level_unit == true and events[2].interactee_unit_uuid == uuid(level_device))
+    assert(events[2].interactor_unit_uuid == uuid(actor) and events[2].capture_scope == "authority")
+    assert(events[3].is_level_unit == false and events[3].interactee_unit_uuid == uuid(replier)
+        and events[3].result == "cancelled" and not events[3].interactor_unit_uuid)
+
+    buffs:_on_add_buff(buff)
+    buffs:_on_add_buff_stack(buff, 1, {item_slot_name = "slot_secondary"}, {from_talent = "new_talent"})
+    buffs:_on_remove_buff(buff)
+    local mutations = host_rows.AuthorityPlayerBuffEvents
+    assert(#host_rows.PlayerBuffExtension == 0 and #mutations == 3)
+    assert(mutations[1].unit_uuid == uuid(actor) and mutations[1].template_name == "fixture_buff"
+        and mutations[1].instance_id == 7 and mutations[1].talent_name == "original_talent")
+    assert(mutations[2].event == "add_buff_stack" and mutations[2].previous_stack_count == 1
+        and mutations[2].stack_count == 2 and mutations[2].slot_name == "slot_secondary"
+        and mutations[2].talent_name == "new_talent")
+    assert(mutations[3].event == "remove_buff")
+
+    target._is_server = false
+    target:stopped("success", actor)
+    target._is_server = true
+    game_session.host = false
+    target:stopped("success", actor)
+    game_session.host = true
+    Managers.state.game_session = setmetatable({host = true, server = true}, {__index = game_session})
+    buffs:_on_add_buff(buff)
+    assert(#events == 3 and #mutations == 3, "stale scope must not capture")
+    Managers.state.game_session = game_session
+    authority.stop()
+    target:stopped("success", actor)
+    assert(#events == 3, "a finished recording must not capture")
+
+    game_session.host, game_session.server = false, false
+    target._is_server = false
+    client = segment()
+    receiver:rpc_interaction_stopped(7, level_device.id, true, actor.id, 1)
+    buffs:rpc_add_buff(7, actor.id, 3, 10)
+    assert(#client.InteracteeSystem == 1 and not client.InteracteeSystem[1].capture_scope
+        and client.InteracteeSystem[1].interactor_unit_uuid == uuid(actor))
+    assert(#client.PlayerBuffExtension == 1 and #client.AuthorityPlayerBuffEvents == 0)
+
+    game_session.host, game_session.server = true, true
+    target._is_server = true
+    local next_host = segment()
+    target:stopped("success", actor)
+    assert(#next_host.InteracteeSystem == 1 and #events == 3 and #client.InteracteeSystem == 1,
+        "resumed host hooks must write once to the new recording")
+    authority.stop()
 end)
 
 fixture.parse("modules/datasource_manager.lua", "templates/datasource_templates.lua")
