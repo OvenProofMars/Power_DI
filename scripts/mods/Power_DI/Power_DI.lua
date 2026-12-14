@@ -163,7 +163,6 @@ function mod.debug_dump()
     local filename = "PDI_data_dump_"..datetime_string
     PDI.utilities.dump(PDI.data, filename)
     DMF:dtf(PDI.data, "PDI_data_dump_"..datetime_string, 20)
-    DMF:dtf(PDI.lookup_manager.get_lookup_tables().damage_categories, "PDI_damage_categories_"..datetime_string, 20)
     mod:notify(mod:localize("mloc_notification_data_dup_successful"))
 end
 --Function to clear all user report templates--
