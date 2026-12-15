@@ -417,6 +417,415 @@ check("authority capture follows the live host and never echoes a client receive
         "resumed host hooks must write once to the new recording")
     authority.stop()
 end)
+check("native damage is correlated to one report on the current host", function()
+    local Attack, Damage, Grudges = {}, {}, {}
+    local profile = {name = "default"}
+    local host = {is_host = function() return true end, is_server = function() return true end}
+    local report_class = CLASS.AttackReportManager
+    local server_report = setmetatable({_is_server = true}, {__index = report_class})
+    local client_report = setmetatable({_is_server = false}, {__index = report_class})
+    local function mutation(_, hp) return hp end
+    local function damage_taken() return 120 end
+    local health_class = CLASS.HealthExtension
+    health_class.__index = health_class
+    health_class.add_damage = assert(loadstring("return function(_, hp) return hp end",
+        "@scripts/extension_systems/health/health_extension.lua"))()
+    local player_class = CLASS.PlayerUnitHealthExtension
+    player_class.__index = player_class
+    player_class.add_damage = assert(loadstring("return function(_, hp) return hp end",
+        "@scripts/extension_systems/health/player_unit_health_extension.lua"))()
+    local health = setmetatable({damage_taken = damage_taken}, health_class)
+    ScriptUnit = {has_extension = function(target, system)
+        if target == enemy and system == "health_system" then return health end
+    end}
+    local function report(manager, owner, attack_type)
+        manager:add_attack_result(profile, enemy, owner, nil, nil, false, 50, "died", attack_type)
+    end
+    local executes, applications = 0, 0
+    function Attack.execute(target, attack_profile, action, ...)
+        assert(target == enemy and attack_profile == profile)
+        executes = executes + 1
+        if action == "early" then return end
+        if action then action(...) end
+        return false, nil, "tail", nil
+    end
+    local function deal_damage(target, _, _, owner, result, attack_type, attack_profile, hp)
+        assert(target == enemy and owner == actor and result == "damaged" and attack_type == "buff" and attack_profile == profile)
+        applications = applications + 1
+        if hp == "throw" then error(original_failure, 0) end
+        return health:add_damage(hp), nil
+    end
+    local function apply(hp)
+        return Damage.deal_damage(enemy, nil, actor, actor, "damaged", "buff", profile, hp)
+    end
+    function Grudges.deal_direct_minion_damage(hp, proc)
+        apply(hp)
+        if proc then proc() end
+    end
+    function report_class:rpc_add_attack_result()
+        report(self, actor, "buff")
+    end
+    package.loaded["scripts/utilities/attack/attack"] = Attack
+    package.loaded["scripts/utilities/attack/damage"] = Damage
+    package.loaded["scripts/settings/boss/grudge_marks/grudge_marks_utils"] = Grudges
+    Managers.state.game_session, Managers.state.attack_report = host, server_report
+    local session = {}
+    PDI.data.session_data = session
+    PDI.datasource_manager.add_datasources(session)
+    local authority = PDI.datasource_manager.authority_capture
+    local attacks = session.datasources.AttackReportManager
+    authority.start(session)
+    assert(not mod.hook_counts[Attack] and not mod.hook_counts[Damage], "the native pair is installed together")
+    Damage.deal_damage = deal_damage
+    authority.start(session)
+    assert(mod.hook_counts[Attack].execute == 1 and mod.hook_counts[Damage].deal_damage == 1)
+
+    local function hit(hp)
+        local function verify_damage_return(...)
+            assert(select("#", ...) == 2 and (...) == hp)
+        end
+        verify_damage_return(apply(hp))
+        report(server_report, actor, "buff")
+    end
+    local function execute(action, ...)
+        return Attack.execute(enemy, profile, action, ...)
+    end
+    local function verify_return(...)
+        assert(select("#", ...) == 4 and (...) == false and select(2, ...) == nil and select(3, ...) == "tail")
+    end
+    local function last(hp)
+        local row = attacks[#attacks]
+        assert(row.actual_health_damage == hp and row.damage == 50 and row.attack_result == "died")
+    end
+    verify_return(execute())
+    assert(#attacks == 0)
+    verify_return(execute(hit, 30))
+    assert(#attacks == 1 and executes == 2 and applications == 1)
+    last(30)
+    assert(select("#", execute("early")) == 0 and #attacks == 1)
+    health = setmetatable({damage_taken = damage_taken}, player_class)
+    execute(hit, 0)
+    last(0)
+    health = {add_damage = mutation, damage_taken = damage_taken}
+    execute(hit, 50)
+    last(nil)
+    health = setmetatable({damage_taken = damage_taken}, health_class)
+    health.add_damage = mutation
+    execute(hit, 50)
+    last(nil)
+    health.add_damage = nil
+    execute(hit, math.huge)
+    last(nil)
+    execute(function()
+        apply(12)
+        execute(hit, 5)
+        last(5)
+        report(server_report, actor, "buff")
+    end)
+    last(12)
+    execute(hit, 6)
+    last(6)
+    execute(hit, 7)
+    last(7)
+    Grudges.deal_direct_minion_damage(20)
+    report(server_report, actor, "buff")
+    last(nil)
+    execute(function()
+        Grudges.deal_direct_minion_damage(20, function() execute(hit, 4) end)
+        last(4)
+        report(server_report, actor, "buff")
+    end)
+    last(nil)
+    execute(function()
+        hit(8)
+        Grudges.deal_direct_minion_damage(20)
+    end)
+    last(8)
+    execute(apply, 17)
+    execute(function() report(server_report, actor, "buff") end)
+    last(nil)
+    execute(function()
+        apply(nil)
+        hit(23)
+    end)
+    last(nil)
+    execute(function()
+        hit(3)
+        report(server_report, actor, "buff")
+    end)
+    last(nil)
+    execute(function()
+        apply(2)
+        report(server_report, actor, "melee")
+    end)
+    last(nil)
+    execute(function()
+        apply(4)
+        client_report:rpc_add_attack_result()
+    end)
+    last(nil)
+    execute(function()
+        hit(5)
+        Managers.state.game_session = {is_host = host.is_host, is_server = host.is_server}
+    end)
+    last(nil)
+    Managers.state.game_session = host
+    local ok, err = pcall(execute, function()
+        hit(8)
+        error(original_failure, 0)
+    end)
+    assert(not ok and err == original_failure)
+    last(nil)
+    ok, err = pcall(execute, apply, "throw")
+    assert(not ok and err == original_failure)
+    execute(hit, 9)
+    last(9)
+    authority.start(session)
+    assert(mod.hook_counts[Attack].execute == 1)
+    Managers.state.game_session = {is_host = noop, is_server = noop}
+    authority.start(session)
+    execute(hit, 5)
+    last(nil)
+    authority.stop()
+end)
+
+check("client health diagnostic retains distinct pre-report samples", function()
+    local husk = CLASS.HuskHealthExtension
+    husk.__index = husk
+    local native = {}
+    function husk:init(_, _, _, game_session, go_id)
+        self.game_session, self.game_object_id, self.damage = game_session, go_id, 0
+    end
+    function husk:max_health() return rawget(self, "health") or 100 end
+    function husk:damage_taken() return self.damage end
+    local class = CLASS.GameSessionManager
+    local updates = 0
+    function class:update()
+        updates = updates + 1
+        return "native"
+    end
+    local endpoint = setmetatable({is_server = function() return false end, game_session = function() return native end},
+        {__index = class})
+    local wounds = CLASS.WoundsExtension
+    local wounds_calls = 0
+    function wounds:rpc_minion_add_wounds(...)
+        wounds_calls = wounds_calls + 1
+        return "native wounds"
+    end
+    NetworkLookup.attack_results = {"damaged", "died"}
+    local wound_receiver = setmetatable({_is_server = false, _unit = enemy, _game_object_id = enemy.id}, {__index = wounds})
+    local receiver = setmetatable({_is_server = false}, {__index = CLASS.AttackReportManager})
+    Managers.state.game_session = endpoint
+    local session = {info = {session_id = "client"}}
+    PDI.data.session_data = session
+    PDI.datasource_manager.add_datasources(session)
+    local diagnostic = PDI.datasource_manager.client_health_capture
+    diagnostic.start(session)
+    assert(not PDI.data.client_health_diagnostic)
+    mod.settings.client_health_diagnostic = true
+    diagnostic.start(session)
+    local extension = setmetatable({}, husk)
+    extension:init(nil, enemy, nil, native, enemy.id)
+    ScriptUnit.has_extension = function(unit, system)
+        if unit == enemy and system == "health_system" then return extension end
+    end
+    for _, damage in ipairs({0, 10, 20, 30, 70, 70}) do
+        extension.damage = damage
+        assert(endpoint:update() == "native")
+        if damage == 10 then
+            local position = {1, 2, 3}
+            local function wound(id, fraction)
+                return wound_receiver:rpc_minion_add_wounds(8, id, 11, position, 4, 1, fraction, 2, 3)
+            end
+            assert(wound(enemy.id + 1, 0.3) == "native wounds")
+            wound_receiver._is_server = true
+            wound(enemy.id, 0.3)
+            wound_receiver._is_server = false
+            assert(wound(enemy.id, 0.3) == "native wounds")
+            receiver:add_attack_result({name = "probe"}, enemy, actor, nil, position, false, 10, "damaged", "ranged")
+            position[1] = -1
+            receiver:add_attack_result({name = "probe"}, enemy, replier, nil, nil, false, 10, "damaged", "ranged")
+        end
+    end
+    extension.damage = 100
+    receiver:add_attack_result({name = "probe"}, enemy, actor, nil, nil, false, 50, "died", "ranged")
+    local raw = session.datasources.AttackReportManager[3]
+    local dump = PDI.data.client_health_diagnostic
+    local observation = dump.lethal_reports[1]
+    assert(raw.damage == 50 and raw.attacked_unit_damage_taken == 100 and not raw.actual_health_damage)
+    assert(observation.attacked_unit_uuid == raw.attacked_unit_uuid and observation.callback_damage_taken == 100)
+    assert(#observation.history == 4 and observation.history[1].damage_taken == 10)
+    assert(observation.history[4].damage_taken == 70 and observation.history[4].pass == 5)
+    assert(observation.last_sampled_pass == 6 and observation.last_completed_pass == 6 and not observation.after_report)
+    endpoint:update()
+    assert(observation.after_report.pass == 7 and observation.after_report.damage_taken == 100)
+    local timeline = dump.enemy_timelines[1]
+    local events = timeline.events
+    assert(#dump.enemy_timelines == 1 and timeline.tracked_from_spawn
+        and not timeline.initial_history_truncated and timeline.attacked_unit_uuid == raw.attacked_unit_uuid)
+    assert(#events == 9 and events[1].damage_taken == 0 and events[2].pass == 2)
+    assert(events[3].kind == "attack" and events[3].last_completed_pass == 2 and events[3].attacking_unit_uuid == uuid(actor))
+    assert(events[4].kind == "attack" and events[4].last_completed_pass == 2 and events[4].attacking_unit_uuid == uuid(replier))
+    local wound = dump.wounds_reports[1]
+    assert(dump.wounds_hook_installed and #dump.wounds_reports == 1 and wounds_calls == 3)
+    assert(wound.attacked_unit_uuid == timeline.attacked_unit_uuid and wound.attack_result == "damaged"
+        and wound.health_fraction_lost == 0.3 and wound.callback_max_health == 100
+        and wound.last_completed_pass == events[3].last_completed_pass
+        and wound.hit_world_position[1] == 1 and events[3].hit_world_position[1] == 1
+        and not wound.attacking_unit_uuid)
+    for _ = 1, dump.wounds_report_limit do
+        wound_receiver:rpc_minion_add_wounds(8, enemy.id, 11, nil, 4, 1, 0, 2, nil)
+    end
+    assert(#dump.wounds_reports == dump.wounds_report_limit and dump.wounds_reports[2].health_fraction_lost == 0
+        and dump.dropped_wounds_reports == 1)
+    assert(events[8].attack_result == "died" and events[8].last_completed_pass == 6
+        and events[9].kind == "sample" and events[9].pass == 7 and events[9].damage_taken == 100)
+    for _ = 1, dump.timeline_event_limit do
+        receiver:add_attack_result({name = "probe"}, enemy, actor, nil, nil, false, 0, "damaged", "ranged")
+    end
+    assert(#events == dump.timeline_event_limit and timeline.dropped_events == 9)
+    diagnostic.stop()
+    wound_receiver:rpc_minion_add_wounds(8, enemy.id, 11, nil, 4, 1, 0.3, 2, nil)
+    assert(dump.dropped_wounds_reports == 1 and wounds_calls == dump.wounds_report_limit + 4)
+    endpoint:update()
+    receiver:add_attack_result({name = "probe"}, enemy, actor, nil, nil, false, 50, "died", "ranged")
+    assert(updates == 8 and dump.completed_passes == 7 and #dump.lethal_reports == 1)
+    assert(#events == dump.timeline_event_limit and timeline.dropped_events == 9)
+
+    mod.settings.client_health_diagnostic = false
+    setmetatable(husk, nil)
+    local clock = 20
+    Managers.time.time = function() return clock end
+    local function start(id)
+        local owner = {info = {session_id = id or "client"}}
+        PDI.data.session_data = owner
+        PDI.datasource_manager.add_datasources(owner)
+        diagnostic.start(owner)
+        return owner.datasources
+    end
+    local extensions = {[enemy] = extension}
+    ScriptUnit.has_extension = function(unit, system)
+        if system == "health_system" then return extensions[unit] end
+    end
+    local function attack(position, result, unit, damage)
+        receiver:add_attack_result({name = "probe"}, unit or enemy, actor, nil, position, false, damage or 50,
+            result or "died", "ranged")
+        local attacks = PDI.data.session_data.datasources.AttackReportManager
+        return attacks[#attacks]
+    end
+    local function wound(position, fraction, result, unit)
+        unit = unit or enemy
+        wound_receiver._unit, wound_receiver._game_object_id = unit, unit.id
+        assert(wound_receiver:rpc_minion_add_wounds(8, unit.id, 11, position, 4, result or 2, fraction, 2, 3)
+            == "native wounds")
+    end
+    local pos = {0, 2, 3}
+    local sources = start()
+    extension:init(nil, enemy, nil, native, enemy.id)
+    endpoint:update()
+    extension.damage, clock = 100, 21
+    wound({-0.0, 2, 3}, 0.3)
+    raw = attack(pos)
+    assert(raw.client_minion_attack_id == 1 and raw.client_minion_max_health == 100
+        and raw.client_ledger_start_hp == 100 and raw.client_cached_hp == 100)
+    local old_evidence = sources.ClientAttackWounds
+    sources.ClientAttackWounds = {}
+    local evidence = sources.ClientAttackWounds
+    assert(endpoint:update() == "native")
+    assert(not PDI.data.client_health_diagnostic and #old_evidence == 0 and #evidence == 1)
+    assert(evidence[1].client_minion_attack_id == raw.client_minion_attack_id
+        and evidence[1].attacked_unit_uuid == raw.attacked_unit_uuid
+        and evidence[1].max_health == 100 and evidence[1].health_fraction_lost == 0.3)
+    assert(raw.damage == 50 and not raw.actual_health_damage)
+    raw = attack(pos)
+    wound(pos, 0)
+    endpoint:update()
+    assert(#evidence == 2 and evidence[2].client_minion_attack_id == raw.client_minion_attack_id
+        and evidence[2].health_fraction_lost == 0 and raw.damage == 50)
+
+    local function no_match()
+        endpoint:update()
+        assert(#evidence == 2)
+    end
+    attack(pos); attack(pos, "died", enemy, 0); wound(pos, 0.3); no_match()
+    attack(pos); wound(pos, 0.3); wound(pos, 0); no_match()
+    attack(pos); wound(pos, 0.3); wound(pos, 2); no_match()
+    attack(pos); wound(pos, 0.3, 1); no_match()
+    extensions[replier] = setmetatable({game_session = native, game_object_id = replier.id, damage = 0}, husk)
+    attack(pos); wound(pos, 0.3, 2, replier); no_match()
+    attack(pos); no_match(); wound(pos, 0.3); no_match()
+    attack(nil); wound(pos, 0.3); no_match()
+    extension.game_object_id = nil
+    assert(not attack(pos).client_minion_attack_id)
+    wound(pos, 0.3); no_match()
+    extension.game_object_id = enemy.id
+    attack(pos); extension.health = 110; wound(pos, 0.3); extension.health = nil; no_match()
+
+    attack(pos); wound(pos, 0.3)
+    for i = 1, 510 do attack({i, 2, 3}) end
+    wound({0, 4, 3}, 0.3)
+    local overflow = {0, 3, 3}
+    attack(overflow); wound(overflow, 0.3); no_match()
+    raw = attack(pos); wound(pos, 0.3)
+    for i = 1, 510 do attack({i, 2, 3}) end
+    endpoint:update()
+    assert(#evidence == 3 and evidence[3].client_minion_attack_id == raw.client_minion_attack_id)
+    attack(pos); wound(pos, 0.3)
+    diagnostic.stop()
+    local next_run = start()
+    wound(pos, 0.3); endpoint:update()
+    assert(#evidence == 3 and #next_run.ClientAttackWounds == 0)
+    assert(attack(pos).client_minion_attack_id == 1)
+
+    local function history(damage, elapsed, change, from_spawn)
+        start()
+        if from_spawn then extension:init(nil, enemy, nil, native, enemy.id) end
+        extension.damage, extension.health = damage, nil
+        if not from_spawn then attack(nil, "damaged") end
+        endpoint:update()
+        clock = clock + elapsed
+        if change == "heal" then
+            extension.damage = damage - 1
+            endpoint:update()
+        elseif change == "max" then
+            extension.health = 101
+        end
+        extension.damage = 100
+        return attack(nil)
+    end
+    raw = history(60, 1, nil, true)
+    assert(raw.client_cached_hp == 40 and not raw.client_ledger_start_hp)
+    assert(not history(60, 1.01, nil, true).client_cached_hp)
+    for _, change in ipairs({"heal", "max"}) do
+        raw = history(60, 1, change, true)
+        assert(raw.client_ledger_invalid and not raw.client_cached_hp and not raw.client_ledger_start_hp)
+    end
+    assert(not history(0, 1, nil, false).client_ledger_start_hp)
+    local capped_sources = start()
+    for i = 1, 128 do
+        local minion = unit(1000 + i, false, 0)
+        local health = setmetatable({}, husk)
+        extensions[minion] = health
+        health:init(nil, minion, nil, native, minion.id)
+    end
+    extension:init(nil, enemy, nil, native, enemy.id)
+    endpoint:update()
+    extension.damage = 100
+    raw = attack(pos)
+    wound(pos, 0.3); endpoint:update()
+    assert(raw.client_minion_max_health == 100 and not raw.client_cached_hp and not raw.client_ledger_start_hp
+        and capped_sources.ClientAttackWounds[1].client_minion_attack_id == raw.client_minion_attack_id)
+    local local_sources = start("local")
+    assert(not attack(pos).client_minion_attack_id)
+    wound(pos, 0.3); endpoint:update()
+    assert(#local_sources.ClientAttackWounds == 0)
+    endpoint.is_server = function() return true end
+    local host_sources = start()
+    assert(not attack(pos).client_minion_attack_id)
+    wound(pos, 0.3); endpoint:update()
+    assert(#host_sources.ClientAttackWounds == 0)
+    diagnostic.stop()
+end)
 
 fixture.parse("modules/datasource_manager.lua", "templates/datasource_templates.lua")
 assert(#failures == 0, table.concat(failures, "\n"))

@@ -12,9 +12,9 @@ report_templates = {
         rows = {"damage_category", "defender_type", "defender_class"},
         values = {
             {
-                field_name = "health_damage",
+                field_name = "estimated_health_damage",
                 type = "sum",
-                label = mod:localize("mloc_damage"),
+                label = "mloc_damage",
                 visible = true,
                 format = "number"
             },
@@ -26,21 +26,21 @@ report_templates = {
                 format = "number"
             },
             {
-                field_name = "damage_profile_name",
-                type = "count",
+                field_name = "reported_hit",
+                type = "sum",
                 label = "hit_count",
                 visible = false,
                 format = "none"
             },
             {
-                field_name = "critical_hit",
+                field_name = "reported_critical_hit",
                 type = "sum",
                 label = "critical_hit_sum",
                 visible = false,
                 format = "none"
             },
             {
-                field_name = "weakspot_hit",
+                field_name = "reported_weakspot_hit",
                 type = "sum",
                 label = "weakspot_hit_sum",
                 visible = false,
@@ -62,7 +62,7 @@ report_templates = {
             },
         },
         filters = {
-            "attacker_type = \"" ..mod:localize("mloc_player").."\" and damage > 0 and attacker_player ~ nil and defender_type ~ nil"
+            "arg1.attacker_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))"
         },
     },
     player_defense_report = {
@@ -73,15 +73,22 @@ report_templates = {
         rows = {"attacker_type", "attacker_class"},
         values = {
             {
+                field_name = "damage",
+                type = "sum",
+                label = "mloc_reported_damage",
+                visible = true,
+                format = "number"
+            },
+            {
                 field_name = "health_damage",
                 type = "sum",
-                label = mod:localize("mloc_damage_received"),
+                label = "mloc_confirmed_hp_loss",
                 visible = true,
                 format = "number"
             },
         },
         filters = {
-            "defender_type = \""..mod:localize("player").."\" and damage>0 and attacker_class ~ nil and defender_player ~ nil"
+            "arg1.defender_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))"
         },
     },
     player_shots_blocked_report = {
@@ -226,7 +233,7 @@ report_templates = {
                 format = "number"
             },
         },
-        filters = {"event_type = \""..mod:localize("mloc_ability_charge_used").."\" and player ~ nil"},
+        filters = {'arg1.event_type = "mloc_ability_charge_used" and arg1.player ~ nil'},
     },
     player_buffs_report = {
         name = "mloc_player_buffs_report",

@@ -382,3 +382,8 @@ finish(disk.active.power_di)
 reopened:update(0, 0)
 assert_difficulty_bars(engine.draw(reopened).legacy_damnation, 5)
 reopened:on_exit()
+
+dofile('tests/audit/report_delivery.lua')({
+    fixture = fixture, engine = engine, View = View, pdi = pdi, manager = manager,
+    disk = disk, gates = gates, pump = pump, finish = finish, session = session, coroutines = coroutines,
+})

@@ -4,6 +4,7 @@ local manager = {}
 local PDI
 local active
 local states = setmetatable({}, {__mode = "k"})
+local submissions = {}
 local recovered = setmetatable({}, {__mode = "k"})
 local readers = {}
 local BANK_COUNT = 8
@@ -46,13 +47,6 @@ manager.release = function(draft, id)
     draft.checkpoint_banks = banks
 end
 
-manager.reclaim = function(id)
-    if not find_bank(PDI.data.save_data.checkpoint_banks, id) then return end
-    PDI.save_manager.update_index(function(draft) manager.release(draft, id) end):catch(function(err)
-        mod:error("Power DI could not release checkpoint storage: %s", tostring(err))
-    end)
-end
-
 local function has_indexed_owner(data, session_id, owner)
     local header = data.sessions[session_id]
     if not header or header.checkpoint_id ~= owner then return false end
@@ -62,14 +56,26 @@ local function has_indexed_owner(data, session_id, owner)
     return false
 end
 
+local function track_submission(job, promise, success, failure)
+    local session = job.session
+    submissions[session] = promise
+    job.waiting = true
+    promise:next(function(value)
+        submissions[session] = nil
+        if active == job then success(value) end
+    end, function(err)
+        submissions[session] = nil
+        if active == job then failure(err) end
+    end)
+end
+
 local function reserve(job)
     local id = job.session.checkpoint_id
     local session_id = job.session.info.session_id
     local bank = find_bank(PDI.data.save_data.checkpoint_banks, id)
     if bank then job.bank = bank; return end
-    job.waiting = true
-    PDI.save_manager.update_index(function(draft)
-        if not job.current() or active ~= job then return end
+    local reservation = PDI.save_manager.update_index(function(draft)
+        if active ~= job or not job.current() then return end
         if not has_indexed_owner(draft, session_id, id) then
             error("Cannot reserve checkpoint storage without an indexed session")
         end
@@ -86,7 +92,8 @@ local function reserve(job)
             end
         end
         error("All Power DI checkpoint banks are occupied")
-    end):next(function()
+    end)
+    track_submission(job, reservation, function()
         job.bank = bank
         job.waiting = false
     end, function(err)
@@ -116,7 +123,7 @@ manager.init = function(pdi) PDI = pdi end
 
 manager.resume = function(session, archive)
     local state = state_for(session)
-    local manifest = recovered[archive]
+    local manifest = archive and recovered[archive]
     if manifest then
         session.checkpoint_id = manifest.checkpoint_id
     end
@@ -130,12 +137,17 @@ manager.resume = function(session, archive)
         end
         return true
     end
-    -- Older archives lack pooled pages. Seed the new journal without touching the old files.
-    local legacy = {}
-    for name, source in pairs(archive.datasources) do
-        if PDI.datasource_manager.checkpoint_modes[name] == "keyed" then legacy[name] = source end
+    -- A new owner writes a complete journal. Freeze the keyed baseline once
+    -- when publishing the merged sources, before any checkpoint can encode it.
+    local baseline = {}
+    for name, source in pairs(session.datasources) do
+        if PDI.datasource_manager.checkpoint_modes[name] == "keyed" then
+            local keys = {}
+            for key, row in pairs(source) do keys[key] = row end
+            baseline[name] = keys
+        end
     end
-    state.legacy = legacy
+    state.baseline = baseline
     return manifest ~= nil
 end
 
@@ -146,8 +158,14 @@ local function complete(job, success, result)
 end
 
 manager.cancel = function(session)
-    if active and active.session == session then complete(active, true, false) end
+    local job = active
+    if job and job.session == session then
+        complete(job, true, false)
+        job.co, job.state, job.current = nil, nil, nil
+    end
     states[session] = nil
+    local flight = submissions[session]
+    return flight and flight:next(function() end, function() end) or PDI.promise.resolved()
 end
 
 local function emit_sources(emit, sources)
@@ -160,7 +178,7 @@ local function emit_sources(emit, sources)
 end
 
 manager.save = function(session, current)
-    if active then complete(active, true, false) end
+    if active then return PDI.promise.rejected("A Power DI checkpoint is already encoding") end
     local state = state_for(session)
     local sources = session.datasources
     local modes = PDI.datasource_manager.checkpoint_modes
@@ -190,12 +208,8 @@ manager.save = function(session, current)
     job.co = coroutine.create(function()
         job.section = "journal"
         codec.encode(function(emit)
-            if state.legacy then
-                for name, source in pairs(state.legacy) do
-                    if modes[name] == "keyed" then
-                        for key, row in pairs(source) do emit(name, key, row) end
-                    end
-                end
+            if state.baseline then
+                emit_sources(emit, state.baseline)
             end
             local batch = state.first
             while batch do
@@ -257,15 +271,14 @@ manager.update = function()
         }
         label = "checkpoint_manifest"
     end
-    job.waiting = true
-    PDI.save_manager.save_snapshot(filename, payload, label, prepare_ms):next(function()
-        if active ~= job then return end
+    local flight = PDI.save_manager.save_snapshot(filename, payload, label, prepare_ms)
+    track_submission(job, flight, function()
         if page then
             job.waiting = false
         else
             local state = job.state
             state.generation, state.journal_pages, state.lengths = job.generation, job.journal_pages, job.lengths
-            state.first, state.last, state.legacy = nil, nil, nil
+            state.first, state.last, state.baseline = nil, nil, nil
             complete(job, true, true)
         end
     end, function(err) complete(job, false, err) end)

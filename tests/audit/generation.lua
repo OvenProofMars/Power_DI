@@ -20,8 +20,8 @@ utilities.init(pdi); api.init(pdi); coroutines.init(pdi); sources.init(pdi)
 mod.datasources.register_datasource({name = 'A'})
 mod.datasources.register_datasource({name = 'B'})
 datasets.init(pdi); reports.init(pdi)
-local function pump(result)
-    for _ = 1, 200 do
+local function pump(result, max_updates)
+    for _ = 1, max_updates or 200 do
         fixture.pump(); coroutines.update(); fixture.pump()
         if result.done then return end
     end
@@ -490,7 +490,7 @@ local enriched = {info = {session_id = 'e'}, datasources = {
     AttackReportManager = {
         {attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 7, damage_profile_name = 'fixture_blade'},
         {attacking_unit_uuid = 'p', attacked_unit_uuid = 'e', damage = 25, damage_profile_name = 'fixture_blade',
-            attack_result = 'died', attacked_unit_damage_taken = 5},
+            attack_result = 'died', actual_health_damage = 25},
     },
     SmartTagSystem = {
         {tag_id = 42, event = 'set_smart_tag', template_name = 'enemy', tagger_unit_uuid = 'p', target_unit_uuid = 'e'},
@@ -595,6 +595,437 @@ local function damage_archive(session_id, hits)
     return archive
 end
 
+do
+    local function render(session, template)
+        local result = fixture.observe(reports.generate_report(session, template, true))
+        pump(result)
+        assert(not result.error, tostring(result.error and result.error.error))
+        return result.value[1]
+    end
+    local function hits(damage, hp, result, attacker, defender)
+        return {damage = damage, actual_health_damage = hp, attack_result = result,
+            attacking_unit_uuid = attacker, attacked_unit_uuid = defender, damage_profile_name = 'fixture_blade'}
+    end
+    local unknown = 'mloc_unknown_combatant'
+    local hp, reported = 'mloc_confirmed_hp_loss', 'mloc_reported_damage'
+    local detailed_attack = utilities.safe_clone(attack_template)
+    detailed_attack.id = 'detailed-attack'
+    for _, spec in ipairs({{'damage', reported}, {'health_damage', hp}, {'reported_only_kill', 'mloc_reported_only_kills'}}) do
+        detailed_attack.values[#detailed_attack.values + 1] = {
+            field_name = spec[1], label = spec[2], type = 'sum', visible = true, format = 'number',
+        }
+    end
+    local lethal = hits(50, 30, 'died', 'p')
+    lethal.attacked_unit_damage_taken, lethal.is_critical_strike, lethal.hit_weakspot = 120, true, true
+    local health_case = damage_archive('hp', {lethal})
+    health_case.datasources.UnitSpawnerManager.p = nil
+    local pivot = render(health_case, attack_template)
+    local total = pivot.data.child_columns.id.values
+    assert(total.mloc_damage == '30' and total.mloc_kills == '1')
+    local labels = {'mloc_damage', 'mloc_kills', 'mloc_crit_percent', 'mloc_weakspot_percent'}
+    assert(#pivot.values_as_rows == #labels)
+    for i, expected in ipairs({'30', '1', '100.0%', '100.0%'}) do
+        local measure = pivot.values_as_rows[i]
+        assert(measure.name == labels[i] and measure.values[1] == expected)
+        assert(measure.children[1].children[1].name == unknown)
+        assert(measure.children[1].children[1].children[1].values[1] == expected)
+    end
+    local dataset_row = health_case.datasets[attack_template.dataset_name][1]
+    assert(dataset_row.attacker_player == 'id' and dataset_row.attacker_name == 'Player'
+        and dataset_row.defender_type == nil and dataset_row.actual_health_damage == nil)
+    local name = attack_template.dataset_name
+    local legacy_template = datasets.get_dataset_template(name)
+    legacy_template.hash = nil
+    legacy_template.hp_estimation_revision = nil
+    legacy_template.legend.estimated_health_damage = nil
+    legacy_template.legend.estimated_health_damage_source = nil
+    legacy_template.legend.reported_only_kill = nil
+    table.remove(legacy_template.required_datasources, 2)
+    local obsolete = health_case.datasets[name]
+    health_case.dataset_template_hash_lookup[name] = 'pdi-audit-1:' .. utilities.hash(legacy_template)
+        .. ':' .. pdi.lookup_manager.get_minion_categories_revision() .. ':' .. pdi.lookup_manager.get_damage_categories_revision()
+    health_case.report_template_hash_lookup[attack_template.id] = 'pdi-audit-1:'
+        .. health_case.dataset_revision_lookup[name] .. ':' .. utilities.hash(attack_template)
+    local updated = fixture.observe(reports.generate_report(health_case, attack_template, false))
+    pump(updated)
+    assert(updated.value[2] == false and health_case.datasets[name] ~= obsolete)
+    local warm = fixture.observe(reports.generate_report(health_case, attack_template, false))
+    pump(warm)
+    assert(warm.value[2] == true and warm.value[1] == updated.value[1])
+
+    local zero_kill = hits(0, 0, 'died', 'p', 'rager')
+    local legacy = hits(9, nil, 'died', 'anonymous', 'rager')
+    lethal.actual_health_damage = nil
+    health_case.datasources.AttackReportManager = {lethal, zero_kill, legacy}
+    health_case.datasources.PlayerProfiles.anonymous = {name = 'No character ID'}
+    pivot = render(health_case, detailed_attack)
+    total = pivot.data.child_columns.id.values
+    assert(#pivot.columns == 1 and total[reported] == '50' and total[hp] == '—' and total.mloc_kills == '2')
+    assert(total.mloc_damage == '50' and total.mloc_reported_only_kills == '1')
+    assert(total.mloc_crit_percent == '100.0%' and total.mloc_weakspot_percent == '100.0%')
+    local branches = pivot.data.child_rows[MELEE].child_rows
+    assert(branches[unknown].child_columns.id.values[hp] == '—')
+    assert(branches.mloc_elite.child_columns.id.values[hp] == '0')
+
+    local client_hits, wounds, expected = {}, {}, {}
+    local function expect(row, amount, source)
+        client_hits[#client_hits + 1] = row
+        expected[#expected + 1] = {amount, source}
+        return row
+    end
+    local function client(uuid, damage, result, attacker, amount, source)
+        local row = hits(damage, nil, result, attacker, uuid)
+        row.client_minion_attack_id, row.client_minion_max_health = #client_hits + 1, 100
+        return expect(row, amount, source)
+    end
+    local function evidence(row, fraction, uuid)
+        wounds[#wounds + 1] = {attacked_unit_uuid = uuid or row.attacked_unit_uuid,
+            client_minion_attack_id = row.client_minion_attack_id, health_fraction_lost = fraction, max_health = 100}
+    end
+    local confirmed = client('rager', 50, 'died', 'p', 30, 'confirmed')
+    confirmed.actual_health_damage = 30
+    evidence(confirmed, 0.1)
+    local wound_hit = client('rager', 50, 'died', 'p', 30, 'wounds')
+    wound_hit.is_critical_strike, wound_hit.attacked_unit_damage_taken, wound_hit.client_cached_hp = true, 80, 40
+    evidence(wound_hit, 0.3)
+    local mixed = damage_archive('mixed-hp', client_hits)
+    mixed.datasources.ClientAttackWounds = wounds
+    pivot = render(mixed, detailed_attack)
+    total = pivot.data.child_columns.id.values
+    assert(total[reported] == '100' and total[hp] == '—' and total.mloc_kills == '2'
+        and total.mloc_crit_percent == '50.0%' and total.mloc_weakspot_percent == '0.0%')
+    assert(total.mloc_damage == '60' and total.mloc_reported_only_kills == '0')
+    local expanded = pivot.values_as_rows[1]
+    assert(expanded.name == 'mloc_damage'
+        and expanded.children[1].children[1].children[1].values[1] == '60')
+    assert(mixed.datasets[name][2].estimated_health_damage == 30 and mixed.datasets[name][2].health_damage == nil)
+    assert(wound_hit.damage == 50 and wound_hit.attacked_unit_damage_taken == 80
+        and wound_hit.client_minion_attack_id == 2 and not wound_hit.actual_health_damage)
+
+    client('ledger', 20, 'damaged', nil, 20, 'reported').client_ledger_start_hp = 100
+    evidence(client('ledger', 50, 'damaged', 'p', 40, 'wounds'), 0.4)
+    client('ledger', 80, 'died', 'p', 30, 'ledger')
+    client('ledger', 80, 'died', 'p', 80, 'reported').client_ledger_start_hp = 100
+    client('exhausted', 100, 'damaged', nil, 100, 'reported').client_ledger_start_hp = 100
+    client('exhausted', 80, 'died', 'p', 80, 'reported')
+    client('oversized', 10, 'damaged', nil, 10, 'reported').client_ledger_start_hp = 100
+    client('oversized', 80, 'died', 'p', 80, 'reported')
+    for _, uuid in ipairs({'heal', 'max', 'missing', 'invalid'}) do
+        client(uuid, 20, 'damaged', nil, 20, 'reported').client_ledger_start_hp = 100
+        if uuid == 'heal' then
+            client(uuid, 0, 'damaged', nil, 0, 'reported').client_ledger_invalid = true
+        elseif uuid == 'max' then
+            client(uuid, 0, 'damaged', nil, 0, 'reported').client_minion_max_health = 110
+        elseif uuid == 'invalid' then
+            client(uuid, -1, 'damaged', nil, -1, 'reported')
+        else
+            expect(hits(0, nil, 'damaged', nil, uuid), 0, 'reported')
+        end
+        client(uuid, 80, 'died', 'p', 80, 'reported')
+    end
+    local callback = client('callback', 50, 'died', 'p', 20, 'callback_snapshot')
+    callback.attacked_unit_damage_taken, callback.client_cached_hp = 80, 30
+    local cached = client('cached', 50, 'died', 'p', 30, 'cached_snapshot')
+    cached.attacked_unit_damage_taken, cached.client_cached_hp = 100, 30
+    local over_callback = client('over-callback', 50, 'died', 'p', 50, 'reported')
+    over_callback.attacked_unit_damage_taken, over_callback.client_cached_hp = 20, 30
+    client('over-cached', 50, 'died', 'p', 50, 'reported').client_cached_hp = 51
+    local duplicate = client('duplicate', 50, 'died', 'p', 50, 'reported')
+    evidence(duplicate, 0.3); evidence(duplicate, nil)
+    local orphan = client('orphan', 50, 'died', 'p', 50, 'reported')
+    evidence(orphan, 0.3, 'absent')
+    evidence(client('cap', 50, 'died', 'p', 50, 'wounds'), 0.522)
+    evidence(client('over', 50, 'died', 'p', 50, 'reported'), 0.531)
+    evidence(client('zero-wound', 50, 'died', 'p', 50, 'reported'), 0)
+    evidence(client('zero-reported', 0, 'died', 'p', 0, 'reported'), 0.3)
+    local legacy_hit = expect(hits(50, nil, 'died', 'p', 'rager'), 50, 'reported')
+    legacy_hit.attacked_unit_damage_taken = 80
+    local estimated = fixture.observe(datasets.generate_dataset(mixed, datasets.get_dataset_template(name), true))
+    pump(estimated, 1500)
+    assert(estimated.done and not estimated.error and #mixed.datasets[name] == #expected)
+    for i, row in ipairs(mixed.datasets[name]) do
+        local amount, source = unpack(expected[i])
+        assert(row.estimated_health_damage == amount and row.estimated_health_damage_source == source, 'HP source at row '..i)
+        assert(row.reported_only_kill == (row.attack_result == 'died' and source == 'reported' and 1 or 0))
+        assert(not row.client_minion_attack_id and not row.client_minion_max_health and not row.client_cached_hp
+            and not row.client_ledger_start_hp and not row.client_ledger_invalid)
+    end
+
+    local function snapshot_archive(id, version, scenarios)
+        local raw = {}
+        for i, scenario in ipairs(scenarios) do
+            local row = hits(50, scenario.confirmed, scenario.result or 'died', 'p', scenario.target or 'rager')
+            row.attacked_unit_damage_taken = scenario.taken
+            raw[i] = row
+        end
+        local archive = damage_archive(id, raw)
+        archive.info.power_di_version = version
+        archive.datasources.ClientAttackWounds = nil
+        archive.datasources.UnitSpawnerManager.rager = {unit_name = 'renegade_executor', max_health = 100}
+        local result = render(archive, detailed_attack)
+        for i, scenario in ipairs(scenarios) do
+            local row = archive.datasets[name][i]
+            local source = scenario.source or 'reported'
+            assert(row.estimated_health_damage == (scenario.amount or 50) and row.estimated_health_damage_source == source)
+            assert(row.health_damage == scenario.confirmed and row.reported_only_kill ==
+                (source == 'reported' and row.killed or 0))
+        end
+        return result.data.child_columns.id.values
+    end
+    local old_totals = snapshot_archive('old-match', '1.2.0', {
+        {taken = 70, amount = 30, source = 'legacy_snapshot'},
+        {taken = 100}, {taken = 20}, {taken = -1}, {},
+        {taken = 70, target = 'missing-spawn'},
+        {taken = 70, result = 'damaged'},
+        {taken = 70, confirmed = 0, amount = 0, source = 'confirmed'},
+    })
+    assert(old_totals.mloc_damage == '330' and old_totals[reported] == '400'
+        and old_totals[hp] == '—' and old_totals.mloc_reported_only_kills == '5')
+    for patch = 16, 21 do
+        local version = '1.1.' .. patch
+        local totals = snapshot_archive(version, version, {{taken = 70, amount = 30, source = 'legacy_snapshot'}})
+        assert(totals.mloc_damage == '30' and totals[reported] == '50' and totals[hp] == '—')
+    end
+    local local_totals = snapshot_archive('local', '1.2.0', {
+        {taken = 120, amount = 30, source = 'legacy_snapshot'},
+        {taken = 70}, {taken = 150},
+    })
+    assert(local_totals.mloc_damage == '130' and local_totals[hp] == '—')
+    local current_totals = snapshot_archive('new-match', '1.2.1', {{taken = 70}})
+    assert(current_totals.mloc_damage == '50' and current_totals.mloc_reported_only_kills == '1')
+
+    local defense = stock_report('mloc_defense_report', 'defense')
+    local fall, enemy, no_breed = hits(12, 12, 'damaged', nil, 'p'), hits(8, 8, 'damaged', 'rager', 'p'),
+        hits(5, 5, 'damaged', 'unclassified', 'p')
+    local defense_case = damage_archive('defense', {fall, enemy, no_breed})
+    defense_case.datasources.UnitSpawnerManager.unclassified = {unit_name = 'unknown_breed'}
+    pivot = render(defense_case, defense)
+    total = pivot.data.child_columns.id.values
+    assert(total[reported] == '25' and total[hp] == '25')
+    fall.actual_health_damage = nil
+    pivot = render(defense_case, defense)
+    total = pivot.data.child_columns.id.values
+    assert(total[reported] == '25' and total[hp] == '—')
+    assert(pivot.data.child_rows[unknown].child_columns.id.values[hp] == '—')
+    assert(pivot.data.child_rows.mloc_elite.child_columns.id.values[hp] == '8')
+
+    local custom = utilities.safe_clone(defense)
+    custom.id = 'custom-defense'
+    custom.values = {
+        {field_name = 'damage', type = 'sum', label = 'reported', format = 'number', visible = true},
+        {field_name = 'health_damage', type = 'sum', label = 'confirmed', format = 'number', visible = true},
+        {type = 'calculated_field', label = 'bare', function_string = 'confirmed / reported', format = 'percentage', visible = true},
+        {type = 'calculated_field', label = 'indexed', function_string = 'arg1.confirmed / reported', visible = true},
+        {type = 'calculated_field', label = 'conditional', function_string = 'reported > 9 and 2 or confirmed', visible = true},
+    }
+    pivot = render(defense_case, custom)
+    total = pivot.data.child_columns.id.values
+    assert(total.confirmed == '—' and total.bare == '—' and total.indexed == '—' and total.conditional == 2)
+    assert(pivot.values_as_rows[3].values[1] == '—' and pivot.values_as_rows[4].values[1] == '—')
+    custom.values[5].function_string = 'reported + absent'
+    local bad_formula = fixture.observe(reports.generate_report(defense_case, custom, true))
+    pump(bad_formula)
+    assert(bad_formula.error and tostring(bad_formula.error.error):find('arithmetic', 1, true))
+end
+
+do
+    local legacy_attack = 'attacker_type = "Player" and damage > 0 and attacker_player ~ nil and defender_type ~ nil'
+    local legacy_defense = 'defender_type = "玩家" and damage>0 and attacker_class ~ nil and defender_player ~ nil'
+    local function old(name, dataset, predicate, values)
+        return {template_name = name, dataset_name = dataset, filters = {predicate}, values = values}
+    end
+    local function measure(field, kind, label, visible, format, expression)
+        return {field_name = field, type = kind, label = label, visible = visible, format = format,
+            function_string = expression}
+    end
+    local function attack(values, filter)
+        return old('mloc_attack_report', 'mloc_dataset_attack_reports', filter or legacy_attack, values)
+    end
+    local function ability(label)
+        return old('mloc_player_abilities_report', 'mloc_dataset_player_abilities', 'event_type = "'..label..'" and player ~ nil')
+    end
+    local old_values = {
+        measure('health_damage', 'sum', 'Damage', true, 'number'),
+        measure('killed', 'sum', 'Kills', true, 'number'),
+        measure('damage_profile_name', 'count', 'hit_count', false, 'none'),
+        measure('critical_hit', 'sum', 'critical_hit_sum', false, 'none'),
+        measure('weakspot_hit', 'sum', 'weakspot_hit_sum', false, 'none'),
+        measure(nil, 'calculated_field', 'Crit percent', true, 'percentage', 'critical_hit_sum/hit_count'),
+        measure(nil, 'calculated_field', 'Weakspot percent', true, 'percentage', 'weakspot_hit_sum/hit_count'),
+    }
+    local custom_values = utilities.safe_clone(old_values)
+    custom_values[6].function_string = '100*critical_hit_sum/hit_count'
+    local saved = {
+        attack = attack(old_values),
+        defense = old('mloc_defense_report', 'mloc_dataset_attack_reports', legacy_defense,
+            {measure('health_damage', 'sum', '受到伤害', true, 'number')}),
+        en = ability('Charge used'), cn = ability('消耗使用次数'), tw = ability('使用技能次數'),
+        custom = attack(custom_values), edited = attack(old_values, legacy_attack..' '),
+        override = attack(old_values), manual = attack(old_values), sparse = attack(old_values),
+    }
+    saved.attack.name, saved.attack.id = 'My renamed report', 'attack'
+    saved.attack.rows = {'defender_type', 'damage_category'}
+    saved.override.filter_function_string = 'return false'
+    saved.manual.stock_filter_migration = 1
+    saved.sparse.filters[3] = 'true'
+    pdi.data.save_data.report_templates = saved
+    local original_save_manager, saves = pdi.save_manager, 0
+    pdi.save_manager = {save_user_data = function() saves = saves + 1; return Promise.resolved() end}
+    local builtin = reports.get_report_template('mloc_attack_report')
+    local function p1(kills, crit, weakspot)
+        local report = attack({
+            measure('damage', 'sum', 'mloc_reported_damage', true, 'number'),
+            measure('health_damage', 'sum', 'mloc_confirmed_hp_loss', true, 'number'),
+            measure('killed', 'sum', kills, true, 'number'),
+            measure('reported_hit', 'sum', 'hit_count', false, 'none'),
+            measure('reported_critical_hit', 'sum', 'critical_hit_sum', false, 'none'),
+            measure('reported_weakspot_hit', 'sum', 'weakspot_hit_sum', false, 'none'),
+            measure(nil, 'calculated_field', crit, true, 'percentage', 'critical_hit_sum/hit_count'),
+            measure(nil, 'calculated_field', weakspot, true, 'percentage', 'weakspot_hit_sum/hit_count'),
+        }, builtin.filters[1])
+        report.report_type, report.stock_filter_migration = 'pivot_table', 1
+        return report
+    end
+    saved.p1_en = p1('Kills', 'Crit percent', 'Weakspot percent')
+    saved.p1_cn = p1('击杀', '暴击百分比', '弱点百分比')
+    saved.p1_tw = p1('擊殺', '暴擊百分比', '弱點百分比')
+    for _, key in ipairs({'value', 'filter', 'override', 'marked', 'mixed', 'type'}) do
+        saved['p1_' .. key] = p1('Kills', 'Crit percent', 'Weakspot percent')
+    end
+    saved.p1_value.values[1].visible = false
+    saved.p1_filter.filters[1] = builtin.filters[1] .. ' '
+    saved.p1_override.filter_function_string = 'return false'
+    saved.p1_marked.stock_hp_loss_migration = 1
+    saved.p1_mixed.values[3].label = '击杀'
+    saved.p1_type.report_type = 'table'
+    saved.p1_en.id, saved.p1_en.name, saved.p1_en.rows = 'p1_en', 'Renamed P1', {'defender_type'}
+    reports.register_report({name = builtin.name, filters = {'false'}})
+    assert(reports.get_user_reports() == saved and saves == 1)
+    reports.register_report(builtin)
+    assert(saved.attack.id == 'attack' and saved.attack.name == 'My renamed report'
+        and table.concat(saved.attack.rows, ',') == 'defender_type,damage_category'
+        and saved.attack.values[1].field_name == 'estimated_health_damage' and saved.attack.stock_hp_loss_migration == 1
+        and saved.defense.values[2].label == 'mloc_confirmed_hp_loss')
+    assert(saved.p1_en.id == 'p1_en' and saved.p1_en.name == 'Renamed P1' and saved.p1_en.rows[1] == 'defender_type')
+    for _, key in ipairs({'p1_en', 'p1_cn', 'p1_tw'}) do
+        assert(saved[key].stock_hp_loss_migration == 1 and saved[key].stock_filter_migration == 1
+            and utilities.hash(saved[key].values) == utilities.hash(builtin.values))
+    end
+    for _, key in ipairs({'value', 'filter', 'override', 'marked', 'mixed', 'type'}) do
+        assert(saved['p1_' .. key].values[1].field_name == 'damage')
+    end
+    assert(saved.attack.filters[1] == builtin.filters[1] and saved.custom.filters[1] == builtin.filters[1]
+        and saved.custom.values == custom_values and saved.custom.stock_filter_migration == 1)
+    assert(saved.edited.filters[1] == legacy_attack..' ' and saved.override.filters[1] == legacy_attack
+        and saved.override.filter_function_string == 'return false' and saved.manual.filters[1] == legacy_attack
+        and saved.sparse.filters[1] == legacy_attack and saved.sparse.filters[3] == 'true')
+    local ability_template = stock_report('mloc_player_abilities_report', 'charges')
+    for _, key in ipairs({'en', 'cn', 'tw'}) do
+        assert(saved[key].filters[1] == ability_template.filters[1] and saved[key].stock_filter_migration == 1)
+    end
+    local reopened = fixture.load('modules/report_manager.lua')
+    pdi.report_manager = reopened
+    reopened.init(pdi)
+    assert(reopened.get_user_reports() == saved and saves == 1)
+    pdi.report_manager, pdi.save_manager = reports, original_save_manager
+
+    local archive = damage_archive('charges', {})
+    archive.datasources.PlayerAbilities = {
+        {player_unit_uuid = 'p', charge_delta = -2, ability_type = 'combat_ability'},
+        {player_unit_uuid = 'p', charge_delta = 1, ability_type = 'combat_ability'},
+    }
+    local pivot = generate_report(archive, ability_template, false)
+    assert(pivot.child_columns.id.values.mloc_player_abilities == '1')
+    local events = archive.datasets[ability_template.dataset_name]
+    assert(events[1].event_type == 'mloc_ability_charge_used' and events[2].event_type == 'mloc_ability_charge_gained')
+
+    local original_localize = mod.localize
+    local dictionaries = fixture.load('Power_DI_localization.lua')
+    local dmf_language, game_language, ready = 'en', 'en', true
+    local gain_lookups = 0
+    function mod:localize(key)
+        if key == 'mloc_ability_charge_gained' then gain_lookups = gain_lookups + 1 end
+        local labels = dictionaries[key]
+        return labels and labels[dmf_language] or original_localize(self, key)
+    end
+    Managers.localization = {language = function() return game_language end, is_ready = function() return ready end}
+    local function calls(template, force, source)
+        local result = fixture.observe(reports.generate_report(source or archive, template, force))
+        pump(result)
+        assert(not result.error and not result.value.stale)
+        return result.value
+    end
+    local custom = utilities.safe_clone(ability_template)
+    custom.id, custom.filters = 'localized-custom', {'event_type = "Charge used"'}
+    local key = ability_template.values[1].label
+    local initial = calls(ability_template)
+    assert(not initial[2] and initial[1].data.child_columns.id.values[key] == '1')
+    assert(calls(ability_template)[2] and calls(custom)[1].data.child_columns.id)
+    assert(archive.datasets[ability_template.dataset_name] == events)
+    local combat = damage_archive('locale-combat', {
+        {attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 50, attack_result = 'died',
+            actual_health_damage = 30, damage_profile_name = 'fixture_blade'},
+        {attacked_unit_uuid = 'p', damage = 12, damage_profile_name = 'fixture_blade'},
+    })
+    local defense = stock_report('mloc_defense_report', 'locale-defense')
+    local function combat_values()
+        local attack = calls(attack_template, false, combat)
+        local defended = calls(defense, false, combat)
+        local values = attack[1].data.child_columns.id.values
+        assert(not attack[2] and values.mloc_damage == '30')
+        assert(attack[1].values_as_rows[1].name == 'mloc_damage'
+            and attack[1].values_as_rows[2].name == 'mloc_kills' and #attack[1].values_as_rows == 4)
+        assert(not defended[2] and defended[1].data.child_columns.id.values.mloc_reported_damage == '12')
+    end
+    combat_values()
+    local warm_combat = combat.datasets[attack_template.dataset_name]
+    for _, language in ipairs({'zh-cn', 'zh-tw'}) do
+        dmf_language = language -- No corresponding engine settings change.
+        local translated = calls(ability_template)
+        assert(not translated[2] and translated.locale_fingerprint ~= initial.locale_fingerprint)
+        assert(translated[1].data.child_columns.id.values[key] == '1')
+        assert(not calls(custom)[1].data.child_columns)
+        assert(archive.datasets[ability_template.dataset_name] == events and calls(ability_template)[2])
+        combat_values()
+        assert(combat.datasets[attack_template.dataset_name] == warm_combat)
+    end
+    local previous = reports.locale_fingerprint()
+    game_language = 'zh-cn'
+    assert(reports.locale_fingerprint() ~= previous and not calls(ability_template)[2])
+    previous = reports.locale_fingerprint()
+    ready = false
+    assert(reports.locale_fingerprint() ~= previous and not calls(ability_template)[2])
+    previous = reports.locale_fingerprint()
+    Managers.localization = nil
+    assert(reports.locale_fingerprint() ~= previous and not calls(ability_template)[2])
+    archive.report_template_hash_lookup[ability_template.id] = 'pdi-audit-1:'
+        .. archive.dataset_revision_lookup[ability_template.dataset_name] .. ':' .. utilities.hash(ability_template)
+    assert(not calls(ability_template)[2] and archive.datasets[ability_template.dataset_name] == events)
+    local forced = calls(ability_template, true)
+    assert(not forced[2] and not archive.report_template_hash_lookup[ability_template.id]
+        and forced[1].data.child_columns.id.values[key] == '1')
+    calls(ability_template)
+
+    custom.id = 'locale-while-filtering'
+    coroutines.set_max_cycles(2)
+    dmf_language, gain_lookups = 'en', 0
+    local delayed = fixture.observe(reports.generate_report(archive, custom, false))
+    fixture.pump(); coroutines.update(); fixture.pump()
+    assert(not delayed.done and gain_lookups == 0)
+    dmf_language = 'zh-cn'
+    pump(delayed)
+    assert(delayed.value.stale and not delayed.value[1] and not archive.reports[custom.id] and gain_lookups == 0)
+    coroutines.set_max_cycles(1)
+
+    custom.id = 'superseded'
+    local older = fixture.observe(reports.generate_report(archive, custom, false))
+    local newer = fixture.observe(reports.generate_report(archive, custom, false))
+    pump(older); pump(newer)
+    assert(not older.value.stale and older.value[1] and older.value[3] == false
+        and older.value.source_generation == newer.value.source_generation and newer.value[3])
+    mod.localize = original_localize
+end
+
 local damage_hits = {
     {attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 7, damage_profile_name = 'fixture_blade'},
     {attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 11, damage_profile_name = 'fixture_bolt_variant'},
@@ -689,7 +1120,7 @@ pump(pending_damage)
 assert(not pending_damage.error and not pending_damage.value[2])
 local old_item_hit = pending_damage.value[1][3]
 assert(old_item_hit.damage_profile_name == 'fixture_item_attack'
-    and old_item_hit.damage_category == RANGED and old_item_hit.health_damage == 17)
+    and old_item_hit.damage_category == RANGED and old_item_hit.damage == 17 and old_item_hit.health_damage == nil)
 assert(not datasets.check_dataset_template_hash(snapshot_archive, attack_dataset))
 
 local after_items = {[MELEE] = '7', [RANGED] = '11', [BLITZ] = '17', [OTHER] = '5'}

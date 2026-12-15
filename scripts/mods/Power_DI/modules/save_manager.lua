@@ -346,7 +346,7 @@ save_manager.start_checkpoints = function(session)
 end
 save_manager.stop_checkpoints = function(session)
     if checkpoint_owner == session then checkpoint_owner = nil; checkpoint_deadline = nil end
-    PDI.checkpoint_manager.cancel(session)
+    return PDI.checkpoint_manager.cancel(session)
 end
 local function auto_save()
     if not checkpoint_owner or not auto_save_setting or not PDI.bootstrap_complete or PDI.storage_state ~= "ready" then return end

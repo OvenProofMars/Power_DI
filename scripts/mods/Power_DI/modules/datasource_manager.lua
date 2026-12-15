@@ -28,6 +28,10 @@ datasource_manager.record_keyed = function(sources, name, key, value)
     changed[key] = value == nil and datasource_manager.checkpoint_deletion or value
 end
 
+datasource_manager.peek_checkpoint_changes = function(sources)
+    return checkpoint_changes[sources]
+end
+
 datasource_manager.take_checkpoint_changes = function(sources)
     local changes = checkpoint_changes[sources]
     checkpoint_changes[sources] = nil
@@ -42,7 +46,17 @@ datasource_manager.init = function(input_table)
     return_value.bind_utilities(PDI.utilities)
     local datasource_templates = return_value.datasource_templates
     local data_locations = return_value.data_locations
-    datasource_manager.authority_capture = new_authority_capture(PDI.utilities, return_value.record_interaction)
+    datasource_manager.authority_capture = new_authority_capture(PDI.utilities, return_value.record_interaction, function()
+        return PDI.data.session_data
+    end)
+    local new_client_capture = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\client_health_capture]])
+    local client_capture = new_client_capture(PDI)
+    datasource_manager.client_health_capture = client_capture
+    local observe_authority = datasource_manager.authority_capture.observe_attack_report
+    return_value.bind_attack_observer(function(manager, row, profile, target, attacker, attack_type, health)
+        observe_authority(manager, row, profile, target, attacker, attack_type)
+        client_capture.observe_attack(manager, row, target, health)
+    end)
 
     for _, datasource_template in ipairs(datasource_templates) do
         local datasource_name = datasource_template.name

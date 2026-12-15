@@ -1,14 +1,35 @@
 local ItemUtils = require("scripts/utilities/items")
 local mod = get_mod("Power_DI")
+local new_attack_hp_estimate = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\attack_hp_estimate]])
 
 local dataset_templates
 
+-- These releases recorded both inputs to the original lethal-hit formula.
+local legacy_hp_versions = {
+    ["1.1.16"] = true, ["1.1.17"] = true, ["1.1.18"] = true,
+    ["1.1.19"] = true, ["1.1.20"] = true, ["1.1.21"] = true,
+    ["1.2.0"] = true,
+}
+
 local attack_reports = function(data)
+    local info = data.session.info
+    local legacy = info and legacy_hp_versions[info.power_di_version]
+    local hp = new_attack_hp_estimate(data.session_id == "local")
     local UnitSpawnerManager = data.datasource_proxies.UnitSpawnerManager
     local PlayerProfiles = {}
     local minion_categories = data.lookup_proxies.minion_categories
     local damage_categories = data.lookup_proxies.damage_categories
-    local is_local_session = data.session_id == "local"
+    local function combatant(uuid)
+        local profile = PlayerProfiles[uuid]
+        local spawn = UnitSpawnerManager[uuid]
+        local player = profile ~= nil or spawn and spawn.unit_template_name == "player_character"
+        local key = player and "player" or spawn and spawn.unit_name
+        return profile, minion_categories[key], player, spawn
+    end
+    local function character_id(profile)
+        local id = profile.character_id
+        if type(id) == "string" and id ~= "" then return id end
+    end
     return data:append_dataset("AttackReportManager")
     :next(
         function()
@@ -21,80 +42,63 @@ local attack_reports = function(data)
     )
     :next(
         function()
+            local wounds = data.datasources.ClientAttackWounds
+            if wounds and next(wounds) then
+                return data:iterate_datasource("ClientAttackWounds", hp.observe_wound)
+            end
+        end
+    )
+    :next(
+        function()
             return data:iterate_dataset(
                 function(k,v)
-                    local attacking_unit_uuid = v.attacking_unit_uuid
-                    local attacker_lookup = UnitSpawnerManager[attacking_unit_uuid]
-                    if attacker_lookup then
-                        local attacker_name = attacker_lookup.unit_name
-                        local attacker_template_name = attacker_lookup.unit_template_name
-                        local is_player = attacker_template_name == "player_character"
-                        local lookup_value = is_player and "player" or attacker_name
-                        local lookup = minion_categories[lookup_value]
-                        if lookup then
-                            v.attacker_attack_type = lookup.attack_type
-                            v.attacker_faction = lookup.faction
-                            v.attacker_type = lookup.type
-                            v.attacker_class = lookup.class
-                            v.attacker_armor_type = lookup.armor_type
-                            v.attacker_name = lookup.display_name
-                        else
-                            --print(lookup_value)
-                        end
-                        if is_player then
-                            local player_profile = PlayerProfiles[attacking_unit_uuid]
-                            v.attacker_player = player_profile and player_profile.character_id
-                            v.attacker_name = player_profile and player_profile.name
-                        end
+                    local attacker, attacker_category, attacker_is_player = combatant(v.attacking_unit_uuid)
+                    local defender, defender_category, defender_is_player, spawn = combatant(v.attacked_unit_uuid)
+                    if attacker_category then
+                        v.attacker_attack_type = attacker_category.attack_type
+                        v.attacker_faction = attacker_category.faction
+                        v.attacker_type = attacker_category.type
+                        v.attacker_class = attacker_category.class
+                        v.attacker_armor_type = attacker_category.armor_type
+                        if not attacker_is_player then v.attacker_name = attacker_category.display_name end
                     end
-                    local defending_unit_uuid = v.attacked_unit_uuid
-                    local defender_lookup = UnitSpawnerManager[defending_unit_uuid]
-                    if defender_lookup then
-                        local defender_name = defender_lookup.unit_name
-                        local defender_template_name = defender_lookup.unit_template_name
-
-                        local is_player = defender_template_name == "player_character"
-                        local lookup_value = is_player and "player" or defender_name
-                        local lookup = minion_categories[lookup_value]
-                        local defender_max_health = defender_lookup.max_health
-                        
-                        if lookup then
-                            v.defender_attack_type = lookup.attack_type
-                            v.defender_faction = lookup.faction
-                            v.defender_type = lookup.type
-                            v.defender_class = lookup.class
-                            v.defender_armor_type = lookup.armor_type
-                            v.defender_name = lookup.display_name
-                            v.defender_max_health = defender_max_health
-                        end
-
-                        if is_player then
-                            local player_profile = PlayerProfiles[defending_unit_uuid]
-                            v.defender_player = player_profile and player_profile.character_id
-                            v.defender_name = player_profile and player_profile.name
-                        end
-
-                        if v.attack_result == "died" then
-                            v.killed = 1
-                            local attacked_unit_damage_taken = v.attacked_unit_damage_taken
-                            if defender_max_health and not is_local_session then
-                                v.health_damage = defender_max_health - attacked_unit_damage_taken
-                            elseif defender_max_health and is_local_session then
-                                v.health_damage = defender_max_health - attacked_unit_damage_taken + v.damage
-                            else
-                                v.health_damage = 1
-                            end
-                        else
-                            v.killed = 0
-                            v.health_damage = v.damage
-                        end
+                    if defender_category then
+                        v.defender_attack_type = defender_category.attack_type
+                        v.defender_faction = defender_category.faction
+                        v.defender_type = defender_category.type
+                        v.defender_class = defender_category.class
+                        v.defender_armor_type = defender_category.armor_type
+                        v.defender_max_health = spawn and spawn.max_health
+                        if not defender_is_player then v.defender_name = defender_category.display_name end
                     end
+                    if attacker then
+                        v.attacker_player, v.attacker_name = character_id(attacker), attacker.name
+                    end
+                    if defender then
+                        v.defender_player, v.defender_name = character_id(defender), defender.name
+                    end
+                    v.killed = v.attack_result == "died" and 1 or 0
+                    local amount, source = hp.estimate(v, legacy and spawn and spawn.max_health)
+                    v.estimated_health_damage = amount
+                    v.estimated_health_damage_source = source
+                    v.reported_only_kill = source == "reported" and v.killed or 0
+                    v.client_minion_attack_id = nil
+                    v.client_minion_max_health = nil
+                    v.client_ledger_start_hp = nil
+                    v.client_ledger_invalid = nil
+                    v.client_cached_hp = nil
+                    v.health_damage = v.actual_health_damage
+                    v.actual_health_damage = nil
                     
                     local damage_profile_name = v.damage_profile_name
                     v.damage_category = damage_profile_name and (damage_categories[damage_profile_name] or "mloc_7_other_damage")
                     v.critical_hit = v.is_critical_strike and 1 or 0
                     v.is_critical_strike = nil
                     v.weakspot_hit = v.hit_weakspot and 1 or 0
+                    local reported_hit = type(v.damage) == "number" and v.damage > 0 and 1 or 0
+                    v.reported_hit = reported_hit
+                    v.reported_critical_hit = reported_hit * v.critical_hit
+                    v.reported_weakspot_hit = reported_hit * v.weakspot_hit
                     v.hit_weakspot = nil
                     v.attack_direction = nil
                     v.hit_world_position = nil
@@ -102,7 +106,6 @@ local attack_reports = function(data)
                     v.attacked_unit_position = nil
                     v.attacking_unit_uuid = nil
                     v.attacking_unit_position = nil
-                    --v.attacked_unit_damage_taken = nil 
                 end
             )
         end
@@ -514,10 +517,12 @@ dataset_templates = {
     attack_reports = {
         name = "mloc_dataset_attack_reports",
         dataset_function = attack_reports,
+        hp_estimation_revision = 3,
         uses_minion_categories = true,
         uses_damage_categories = true,
         required_datasources = {
             "AttackReportManager",
+            "ClientAttackWounds",
             "UnitSpawnerManager",
             "PlayerProfiles",
         },
@@ -545,6 +550,12 @@ dataset_templates = {
             attack_type = "string",
             defender_max_health = "number",
             health_damage = "number",
+            estimated_health_damage = "number",
+            estimated_health_damage_source = "string",
+            reported_only_kill = "number",
+            reported_hit = "number",
+            reported_critical_hit = "number",
+            reported_weakspot_hit = "number",
             attacker_class = "string",
             defender_class = "string",
             attacker_armor_type = "string",

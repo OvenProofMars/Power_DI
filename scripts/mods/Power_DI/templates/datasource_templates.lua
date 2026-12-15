@@ -1,5 +1,6 @@
 local mod = get_mod("Power_DI")
 local utilities, get_unit_uuid, get_position, get_gameplay_time, vector_to_string
+local observe_attack_report
 local Block = require("scripts/utilities/attack/block")
 local datasource_templates = {}
 local data_locations = {}
@@ -45,6 +46,7 @@ local add_attack_result = function (self, damage_profile, attacked_unit, attacki
     attack_report.is_critical_strike = is_critical_strike or false
 
     output_table[#output_table+1] = attack_report
+    observe_attack_report(self, attack_report, damage_profile, attacked_unit, attacking_unit, attack_type, attacked_unit_health_extension)
 end
 local player_blocked_attack = function (player_unit, attacking_unit, hit_world_position, block_broken, weapon_template, attack_type, block_cost, is_perfect_block)
     local output_table = data_locations.PlayerBlockedAttacks()
@@ -1066,6 +1068,7 @@ end
 
 --Datasource template array--
 datasource_templates = {
+    {name = "ClientAttackWounds", hook_templates = {}},
     {   name = "AttackReportManager",
         hook_templates = {
             {
@@ -1383,6 +1386,7 @@ local output = {
     datasource_templates = datasource_templates,
     data_locations = data_locations,
     record_interaction = record_interaction,
+    bind_attack_observer = function(observer) observe_attack_report = observer end,
     bind_utilities = function(shared)
         utilities = shared
         get_unit_uuid = shared.get_unit_uuid

@@ -14,7 +14,9 @@ end
 
 function table.clone(t)
     local copy = {}
-    for key, value in pairs(t) do copy[key] = value end
+    for key, value in pairs(t) do
+        copy[key] = type(value) == "table" and table.clone(value) or value
+    end
     return copy
 end
 

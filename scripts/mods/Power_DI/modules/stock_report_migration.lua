@@ -1,0 +1,103 @@
+-- Legacy predicates and measures are saved as display strings, not localization keys.
+local labels = {
+    {player = "Player", charge = "Charge used", damage = "Damage", received = "Damage received",
+        kills = "Kills", crit = "Crit percent", weakspot = "Weakspot percent"},
+    {player = "玩家", charge = "消耗使用次数", damage = "伤害", received = "受到伤害",
+        kills = "击杀", crit = "暴击百分比", weakspot = "弱点百分比"},
+    {player = "玩家", charge = "使用技能次數", damage = "傷害", received = "受到的傷害",
+        kills = "擊殺", crit = "暴擊百分比", weakspot = "弱點百分比"},
+}
+
+local attack_values = {
+    {field_name = "health_damage", type = "sum", label_key = "damage", visible = true, format = "number"},
+    {field_name = "killed", type = "sum", label_key = "kills", visible = true, format = "number"},
+    {field_name = "damage_profile_name", type = "count", label = "hit_count", visible = false, format = "none"},
+    {field_name = "critical_hit", type = "sum", label = "critical_hit_sum", visible = false, format = "none"},
+    {field_name = "weakspot_hit", type = "sum", label = "weakspot_hit_sum", visible = false, format = "none"},
+    {type = "calculated_field", label_key = "crit", visible = true, format = "percentage", function_string = "critical_hit_sum/hit_count"},
+    {type = "calculated_field", label_key = "weakspot", visible = true, format = "percentage", function_string = "weakspot_hit_sum/hit_count"},
+}
+-- P1 already used raw-key predicates and separate reported / confirmed values.
+local p1_attack_values = {
+    {field_name = "damage", type = "sum", label = "mloc_reported_damage", visible = true, format = "number"},
+    {field_name = "health_damage", type = "sum", label = "mloc_confirmed_hp_loss", visible = true, format = "number"},
+    {field_name = "killed", type = "sum", label_key = "kills", visible = true, format = "number"},
+    {field_name = "reported_hit", type = "sum", label = "hit_count", visible = false, format = "none"},
+    {field_name = "reported_critical_hit", type = "sum", label = "critical_hit_sum", visible = false, format = "none"},
+    {field_name = "reported_weakspot_hit", type = "sum", label = "weakspot_hit_sum", visible = false, format = "none"},
+    {type = "calculated_field", label_key = "crit", visible = true, format = "percentage", function_string = "critical_hit_sum/hit_count"},
+    {type = "calculated_field", label_key = "weakspot", visible = true, format = "percentage", function_string = "weakspot_hit_sum/hit_count"},
+}
+local defense_values = {
+    {field_name = "health_damage", type = "sum", label_key = "received", visible = true, format = "number"},
+}
+local legacy = {
+    mloc_attack_report = {key = "player_attack_report", label = "player", values = attack_values,
+        predicate = 'attacker_type = "%s" and damage > 0 and attacker_player ~ nil and defender_type ~ nil'},
+    mloc_defense_report = {key = "player_defense_report", label = "player", values = defense_values,
+        predicate = 'defender_type = "%s" and damage>0 and attacker_class ~ nil and defender_player ~ nil'},
+    mloc_player_abilities_report = {key = "player_abilities_report", label = "charge",
+        predicate = 'event_type = "%s" and player ~ nil'},
+}
+
+local function stock_values(values, expected, dictionary)
+    if type(values) ~= "table" or table.size(values) ~= #expected then return false end
+    for i, shape in ipairs(expected) do
+        local value = values[i]
+        if type(value) ~= "table" or table.size(value) ~= table.size(shape) then return false end
+        for key, expected_value in pairs(shape) do
+            if key == "label_key" then
+                if value.label ~= dictionary[expected_value] then return false end
+            elseif value[key] ~= expected_value then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+return function(saved, builtins, clone)
+    local changed = false
+    local attack = builtins.player_attack_report
+    for _, report in pairs(saved) do
+        local spec = legacy[report.template_name]
+        local filters = report.filters
+        local is_attack = report.template_name == "mloc_attack_report"
+        if is_attack and report.stock_hp_loss_migration ~= 1 and report.filter_function_string == nil
+            and report.report_type == attack.report_type and report.dataset_name == attack.dataset_name
+            and type(filters) == "table" and filters[1] == attack.filters[1] and table.size(filters) == 1 then
+            for _, dictionary in ipairs(labels) do
+                if stock_values(report.values, p1_attack_values, dictionary) then
+                    report.values = clone(attack.values)
+                    report.stock_hp_loss_migration = 1
+                    changed = true
+                    break
+                end
+            end
+        end
+        if spec and report.filter_function_string == nil and report.stock_filter_migration ~= 1
+            and type(filters) == "table" and type(filters[1]) == "string" and table.size(filters) == 1 then
+            local builtin = builtins[spec.key]
+            if report.dataset_name == builtin.dataset_name then
+                for _, dictionary in ipairs(labels) do
+                    if filters[1] == spec.predicate:format(dictionary[spec.label]) then
+                        report.filters = clone(builtin.filters)
+                        report.stock_filter_migration = 1
+                        changed = true
+                        if spec.values and (not is_attack or report.stock_hp_loss_migration ~= 1) then
+                            for _, value_dictionary in ipairs(labels) do
+                                if stock_values(report.values, spec.values, value_dictionary) then
+                                    report.values = clone(builtin.values)
+                                    if is_attack then report.stock_hp_loss_migration = 1 end
+                                    break
+                                end
+                            end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return changed
+end

@@ -80,7 +80,9 @@ local function init(fixture)
     end
     local UIWidgetGrid = {}
     function UIWidgetGrid:new(items, _, scenegraph, id)
-        local result = setmetatable({_widgets = items, _scenegraph = scenegraph}, {__index = grid})
+        local area = scenegraph[id].size
+        local result = setmetatable({_widgets = items, _scenegraph = scenegraph,
+            _area_size = area, _total_grid_length = area[1]}, {__index = grid})
         grids[id] = result
         return result
     end

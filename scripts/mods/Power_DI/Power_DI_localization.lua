@@ -126,6 +126,16 @@ return {
 		["zh-cn"] = "将会在控制台输出更多数据",
 		["zh-tw"] = "將在控制台輸出更多資訊",
 	},
+	client_health_diagnostic_title = {
+		en = "Client enemy HP diagnostics",
+		["zh-cn"] = "客户端敌人生命值诊断",
+		["zh-tw"] = "用戶端敵人生命值診斷",
+	},
+	client_health_diagnostic_tooltip = {
+		en = "Collect replicated enemy health samples in the next multiplayer client mission. Results are included in Dump data, not in reports.",
+		["zh-cn"] = "在下一场以客户端身份加入的多人任务中采集敌人生命值样本。结果仅包含在数据转储中，不影响报告。",
+		["zh-tw"] = "在下一場以用戶端身分加入的多人任務中採集敵人生命值樣本。結果僅包含在資料傾印中，不影響報告。",
+	},
 	date_format_title = {
 		en = "Date format",
 		["zh-cn"] = "日期格式",
@@ -742,6 +752,31 @@ return {
 	},
 
 	--Report template value labels
+	mloc_estimated_hp_loss = {
+		en = "Estimated HP loss",
+		["zh-cn"] = "估算生命值损失",
+		["zh-tw"] = "估算生命值損失",
+	},
+	mloc_reported_only_kills = {
+		en = "Kills using reported damage",
+		["zh-cn"] = "按报告伤害计算的击杀",
+		["zh-tw"] = "按回報傷害計算的擊殺",
+	},
+	mloc_reported_damage = {
+		en = "Reported damage",
+		["zh-cn"] = "报告伤害",
+		["zh-tw"] = "回報傷害",
+	},
+	mloc_confirmed_hp_loss = {
+		en = "Confirmed HP loss",
+		["zh-cn"] = "已确认生命值损失",
+		["zh-tw"] = "已確認生命值損失",
+	},
+	mloc_unknown_combatant = {
+		en = "Unknown combatant",
+		["zh-cn"] = "未知战斗单位",
+		["zh-tw"] = "未知戰鬥單位",
+	},
 	mloc_damage = {
 		en = "Damage",
 		["zh-cn"] = "伤害",

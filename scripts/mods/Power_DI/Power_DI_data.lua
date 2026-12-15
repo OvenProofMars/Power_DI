@@ -112,6 +112,13 @@ local mod_settings_data = {
                 type = "checkbox",
                 default_value = false,
             },
+            {
+                setting_id = "client_health_diagnostic",
+                title = "client_health_diagnostic_title",
+                tooltip = "client_health_diagnostic_tooltip",
+                type = "checkbox",
+                default_value = false,
+            },
 		}
 	}
 }

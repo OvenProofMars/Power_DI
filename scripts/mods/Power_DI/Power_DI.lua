@@ -110,34 +110,42 @@ function mod.on_setting_changed(setting_id)
 end
 
 local previous_state_name
+local run_owner
 
 -- Triggers for initializing and finalizing a session.
 function mod.on_game_state_changed(status, state_name)
     if status == "exit" and state_name == archive_state then archive_state = nil end
     if status == "enter" then
         if archive_windows[state_name] then archive_state = state_name end
-        if state_name == "GameplayStateRun" then archive_state = nil end
+        if state_name == "GameplayStateRun" then archive_state, run_owner = nil, nil end
     end
     if state_name == "GameplayStateRun" and status == "enter" and PDI.utilities.in_game() then
         local session = PDI.session_manager.resume_or_create_session()
+        run_owner = session
         if session.info.session_id ~= "local" then last_mission_id = session.info.session_id end
         PDI.datasource_manager.activate_hooks()
         mod:enable_all_hooks()
         PDI.datasource_manager.authority_capture.start(session)
+        PDI.datasource_manager.client_health_capture.start(session)
     elseif state_name == "GameplayStateRun" and status == "exit" then
         PDI.datasource_manager.authority_capture.stop()
-        local owner = PDI.session_manager.get_recording_or_recent()
-        if owner and PDI.session_manager.is_recording(owner) then
+        PDI.datasource_manager.client_health_capture.stop()
+        if PDI.session_manager.is_recording(run_owner) then
             mod:disable_all_hooks()
-            PDI.session_manager.finish_recording(owner.info.outcome or "ended")
+            local outcome = run_owner.info.outcome
+            if outcome then
+                PDI.session_manager.finish_recording(outcome)
+            else
+                PDI.session_manager.suspend_recording()
+            end
         end
     elseif state_name == "StateGameScore" and status == "enter" then
         PDI.datasource_manager.authority_capture.stop()
-        local owner = PDI.session_manager.get_recording_or_recent()
-        if PDI.session_manager.is_recording(owner) then mod:disable_all_hooks() end
+        PDI.datasource_manager.client_health_capture.stop()
+        if PDI.session_manager.is_recording(run_owner) then mod:disable_all_hooks() end
         local mechanism = Managers.mechanism
         local outcome = mechanism and mechanism:end_result()
-        PDI.session_manager.finalize_score(outcome)
+        PDI.session_manager.finalize_score(outcome, run_owner)
         if open_ui_on_end_screen and ui_manager then
             ui_manager.open_view()
         end

@@ -30,6 +30,7 @@ local UIManager = Managers.ui
 local PDI, render_settings, sizes, packages_loaded, main_view_instance, selected_session_id, load_session, loaded_session, delete_session, selected_report_id, load_report, loaded_report, user_reports, loading, load_edit, edit_mode_cache, error_message, in_game, focussed_hotspot, localize, delete_animation_progress, active_scenegraph
 local force_report_generation = false
 local view_stamp, load_stamp, report_stamp = 0, 0, 0
+local displayed_generation, displayed_locale
 local deletion_pending = false
 local session_discard_widget, session_discard_remaining
 
@@ -2333,6 +2334,16 @@ local function destroy_scenegraph(scenegraph_name)
     end
     scenegraphs_data[scenegraph_name] = nil
 end
+
+local function clear_pivot()
+    loaded_report, displayed_generation, displayed_locale = nil, nil, nil
+    destroy_scenegraph("pivot_table")
+end
+
+local function current_report_source(session, generation, fingerprint)
+    return PDI.dataset_manager.publication_state(session) == generation
+        and PDI.report_manager.locale_fingerprint() == fingerprint
+end
 --Function to facilitate transitions between UI components
 local function destroy_scenegraphs_for_transition_to(scenegraph_name)
     if active_scenegraph == "reports" and scenegraph_name ~= "reports" then
@@ -2350,7 +2361,7 @@ local function destroy_scenegraphs_for_transition_to(scenegraph_name)
     local scenegraph_array = scenegraph_array_lookup[scenegraph_name]
 
     for _, scenegraph_name in ipairs(scenegraph_array) do
-        destroy_scenegraph(scenegraph_name)
+        if scenegraph_name == "pivot_table" then clear_pivot() else destroy_scenegraph(scenegraph_name) end
     end
 
     focussed_hotspot = nil
@@ -2628,19 +2639,24 @@ local function handle_changes()
         load_stamp = load_stamp + 1
         report_stamp = report_stamp + 1
         local view, request = view_stamp, load_stamp
-        loaded_session, loaded_report, error_message = nil, nil, nil
+        loaded_session, error_message = nil, nil
+        clear_pivot()
         loading = true
-        PDI.session_manager.load_session(id):next(function(session)
-            if view ~= view_stamp or request ~= load_stamp or id ~= selected_session_id then
+        local function current()
+            return view == view_stamp and request == load_stamp and id == selected_session_id
+        end
+        PDI.session_manager.load_session(id, current):next(function(session)
+            if not current() then
                 return
             end
+            if not session then loading = false; return end
             loaded_session = session
             loading = false
             if active_scenegraph == "sessions" or active_scenegraph == "reports" then
                 ui_manager.setup_reports()
             end
         end, function(err)
-            if view ~= view_stamp or request ~= load_stamp or id ~= selected_session_id then
+            if not current() then
                 return
             end
             PDI.debug("handle_changes_load_session", err)
@@ -2663,7 +2679,8 @@ local function handle_changes()
             if selected_session_id == id then
                 load_stamp = load_stamp + 1
                 report_stamp = report_stamp + 1
-                loaded_session, loaded_report = nil, nil
+                loaded_session = nil
+                clear_pivot()
                 local index = PDI.data.save_data.sessions_index
                 local next_position = math.min(position, #index)
                 selected_session_id = next_position > 0 and index[#index - next_position + 1] or nil
@@ -2686,42 +2703,58 @@ local function handle_changes()
             return
         end
         load_report = false
-        loaded_report = nil
-        destroy_scenegraph("pivot_table")
+        clear_pivot()
         loading = true
         error_message = nil
         report_stamp = report_stamp + 1
         local view, request = view_stamp, report_stamp
         local session, id, report_id = loaded_session, selected_session_id, selected_report_id
-        local template = generate_temp_report_template()
         local force = force_report_generation or in_game
         local function current()
             return view == view_stamp and request == report_stamp and active_scenegraph == "reports"
                 and selected_session_id == id and selected_report_id == report_id and loaded_session == session
         end
-        PDI.report_manager.generate_report(session, template, force):next(function(data)
-            if not current() then
-                return
+        local function refresh()
+            loading = false
+            load_report = true
+        end
+        local generation, fingerprint, template
+        PDI.session_manager.await_recovery(session):next(function()
+            if not current() then return end
+            template = generate_temp_report_template()
+            generation = PDI.dataset_manager.publication_state(session)
+            fingerprint = PDI.report_manager.locale_fingerprint()
+            return PDI.report_manager.generate_report(session, template, force)
+        end):next(function(data)
+            if not data or not current() then return end
+            local function coherent()
+                return current_report_source(session, data.source_generation, data.locale_fingerprint)
             end
+            if data.stale or not coherent() then refresh(); return end
             local report, cache_hit = data[1], data[2]
             loaded_report = report
             ui_manager.setup_pivot_table(session)
+            displayed_generation, displayed_locale = data.source_generation, data.locale_fingerprint
             loading = false
-            local owner = PDI.data.session_data
-            local recording_same_id = owner and owner.info.session_id == id and PDI.session_manager.is_recording(owner)
-            if not cache_hit and id ~= "local" and session.reports[template.id] == report
-                and PDI.data.save_data.sessions[id] and not recording_same_id then
-                PDI.session_manager.save_session(session):catch(function(err)
-                    if current() then
-                        error_message = err
-                    end
+            local header = PDI.data.save_data.sessions[id]
+            if not force and not cache_hit and header and header.end_time
+                and session.reports[template.id] == report then
+                local function can_save()
+                    return current() and coherent() and session.reports[template.id] == report
+                end
+                PDI.session_manager.save_session(session, can_save):catch(function(err)
+                    if can_save() then error_message = err end
                 end)
             end
         end):catch(function(err)
             if current() then
-                PDI.debug("handle_changes_load_report", err)
-                error_message = err
-                loading = false
+                if generation and not current_report_source(session, generation, fingerprint) then
+                    refresh()
+                else
+                    PDI.debug("handle_changes_load_report", err)
+                    error_message = err
+                    loading = false
+                end
             end
         end)
     elseif load_edit then
@@ -2731,9 +2764,9 @@ local function handle_changes()
         ui_manager.setup_edit_report_settings()
         if load_edit == "edit" and selected_report_id then
             local template = PDI.utilities.safe_clone(user_reports[selected_report_id])
-            edit_mode_cache.template = template
             ui_manager.setup_edit_pivot_table()
-            edit_pivot_table_functions.create_dataset_field_widgets(template.dataset_name)edit_pivot_table_functions.load_report_template_to_edit(template)
+            edit_pivot_table_functions.create_dataset_field_widgets(template.dataset_name)
+            edit_pivot_table_functions.load_report_template_to_edit(template)
         end
         load_edit = nil
     end
@@ -2780,6 +2813,7 @@ local function handle_edit_mode()
 
         if setting_changed then
             destroy_scenegraph("edit_pivot_table")
+            edit_mode_cache.filter_baseline, edit_mode_cache.original_filter_text = nil, nil
         end
     
         if not edit_mode_cache.minimal_settings or setting_changed then
@@ -2951,9 +2985,10 @@ local function handle_edit_mode()
 
         local data_filter_input_widget = scenegraph_settings.widgets_by_name.data_filter_input
         local data_filter_string = data_filter_input_widget.content.input_text
-        if edit_mode_cache.template and data_filter_string == edit_mode_cache.original_filter_text then
-            report_template.filters = PDI.utilities.safe_clone(edit_mode_cache.template.filters or {})
-            report_template.filter_function_string = edit_mode_cache.template.filter_function_string
+        local baseline = edit_mode_cache.filter_baseline
+        if baseline and data_filter_string == edit_mode_cache.original_filter_text then
+            report_template.filters = PDI.utilities.safe_clone(baseline.filters or {})
+            report_template.filter_function_string = baseline.filter_function_string
         elseif data_filter_string and data_filter_string ~= "" then
             report_template.filters[1] = data_filter_string
         end
@@ -2969,6 +3004,10 @@ local function handle_edit_mode()
 
         if mode == "edit" then
             report_template.id = selected_report_id
+            report_template.stock_filter_migration = 1
+            if report_template.template_name == "mloc_attack_report" then
+                report_template.stock_hp_loss_migration = 1
+            end
             user_reports[selected_report_id] = report_template
             PDI.save_manager.save_user_data()
         else
@@ -3265,6 +3304,12 @@ ui_manager.update = function(dt, t)
     check_back_pressed()
     handle_changes()
     handle_edit_mode()
+    if active_scenegraph == "reports" and displayed_generation
+        and not current_report_source(loaded_session, displayed_generation, displayed_locale) then
+        clear_pivot()
+        error_message = nil
+        load_report = true
+    end
     if active_scenegraph == "sessions" and not deletion_pending and not session_discard_widget then
         local scene = scenegraphs_data.sessions
         if scene.headers ~= PDI.data.save_data.sessions or scene.date_format ~= date_format then
@@ -3423,7 +3468,7 @@ ui_manager.open_ui = function(instance)
 
     local session = PDI.data.session_data
     loaded_session = session
-    selected_session_id = session.info.session_id
+    selected_session_id = session and session.info.session_id or "local"
 
     ui_manager.setup_main_window()
     ui_manager.setup_reports()
@@ -3442,7 +3487,8 @@ ui_manager.close_ui = function()
     load_stamp = load_stamp + 1
     report_stamp = report_stamp + 1
     load_session, load_report, delete_session, load_edit = false, false, nil, nil
-    loaded_session, loaded_report, edit_mode_cache, error_message = nil, nil, nil, nil
+    clear_pivot()
+    loaded_session, edit_mode_cache, error_message = nil, nil, nil
     loading, focussed_hotspot, delete_animation_progress = false, nil, nil
     cancel_session_discard()
     active_scenegraph = nil
@@ -5959,7 +6005,7 @@ end
 ui_manager.setup_edit_report_settings = function()
     destroy_scenegraph("reports")
     destroy_scenegraph("report_rows_order")
-    destroy_scenegraph("pivot_table")
+    clear_pivot()
 
     local edit_mode = edit_mode_cache.mode
 
@@ -7582,7 +7628,19 @@ ui_manager.setup_edit_pivot_table = function()
 
         parent_widget_content.child_widgets = child_widgets
     end
-    edit_pivot_table_functions.create_edit_item_widget = function(widget_name, scenegraph_id, field_type)
+    local attack_field_labels = {
+        health_damage = "mloc_confirmed_hp_loss",
+        estimated_health_damage = "mloc_estimated_hp_loss",
+        reported_only_kill = "mloc_reported_only_kills",
+    }
+    local function dataset_field_label(dataset_name, field)
+        local label = dataset_name == "mloc_dataset_attack_reports" and attack_field_labels[field]
+        if label then
+            return mod:localize(label)
+        end
+        return field
+    end
+    edit_pivot_table_functions.create_edit_item_widget = function(widget_name, scenegraph_id, field_type, field_label)
         local scenegraph = edit_pivot_table_functions.get_scenegraph()
         local scenegraph_item_size = scenegraph[scenegraph_id].size
         local edit_widget_pass_template = edit_pivot_table_functions.get_edit_item_passes_template()
@@ -7591,8 +7649,8 @@ ui_manager.setup_edit_pivot_table = function()
         local edit_widget = UIWidget.init(widget_name, edit_widget_definition)
         local edit_widget_content = edit_widget.content
 
-        edit_widget_content.title.default_text = widget_name
-        edit_widget_content.field_input.text = widget_name
+        edit_widget_content.title.default_text = field_label or widget_name
+        edit_widget_content.field_input.text = field_label or widget_name
         edit_widget_content.drag_logic = callback(edit_pivot_table_functions.edit_item_drag_function, edit_widget)
         edit_widget_content.size = {scenegraph_item_size[1],scenegraph_item_size[2]}
         edit_widget_content.value_template = {}
@@ -7614,7 +7672,8 @@ ui_manager.setup_edit_pivot_table = function()
     edit_pivot_table_functions.create_edit_item_widget_from_dataset_widget = function(widget)
         local field_type = widget.content.field_type.value_id
 
-        local edit_widget = edit_pivot_table_functions.create_edit_item_widget(widget.name, "edit_item", field_type)
+        local edit_widget = edit_pivot_table_functions.create_edit_item_widget(widget.name, "edit_item", field_type,
+            widget.content.title.text)
         local edit_widget_content = edit_widget.content
 
         local scenegraph = edit_pivot_table_functions.get_scenegraph()
@@ -7774,7 +7833,7 @@ ui_manager.setup_edit_pivot_table = function()
         for dataset_field_name, dataset_field_type in pairs(dataset_legend) do
             local item_template = edit_pivot_table_functions.get_dataset_field_item_template()
             item_template.name = dataset_field_name
-            item_template.passes[1].value = dataset_field_name
+            item_template.passes[1].value = dataset_field_label(dataset_name, dataset_field_name)
             local localized_dataset_field_type = mod:localize("mloc_field_type_"..dataset_field_type)
             item_template.passes[2].value = "("..localized_dataset_field_type..")"
             item_template.passes[2].style.offset[1] = -1*sizes.padding
@@ -7879,7 +7938,8 @@ ui_manager.setup_edit_pivot_table = function()
             local calculated_field_uuid = "calculated_field_"..PDI.utilities.uuid()
             local value_name = value_template.field_name or calculated_field_uuid
             local value_type = dataset_legend[value_name] or "calculated_field"
-            local values_widget = edit_pivot_table_functions.create_edit_item_widget(value_name, values_scenegraph_id, value_type)
+            local values_widget = edit_pivot_table_functions.create_edit_item_widget(value_name, values_scenegraph_id, value_type,
+                dataset_field_label(dataset_name, value_name))
             
             local values_widget_content = values_widget.content
             values_widget_content.value_template = value_template
@@ -7907,6 +7967,7 @@ ui_manager.setup_edit_pivot_table = function()
         end
         local filter_string = table.concat(predicates, " and\n")
         edit_mode_cache.original_filter_text = filter_string
+        edit_mode_cache.filter_baseline = template
         local new_caret_position = Utf8.string_length(filter_string)+1
         data_filter_input_widget_content.input_text = filter_string
         data_filter_input_widget_content.caret_position = new_caret_position
