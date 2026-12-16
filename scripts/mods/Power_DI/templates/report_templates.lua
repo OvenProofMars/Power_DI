@@ -107,7 +107,9 @@ report_templates = {
             },
         },
         filters = {
-            "attack_result = \"friendly_fire\" and damage = 0 and defender_name ~ nil"
+            "arg1.attack_result = \"friendly_fire\" and arg1.damage = 0 and arg1.attack_type = \"ranged\""
+                .. " and arg1.defender_name ~ nil and arg1.defender_player ~ nil"
+                .. " and arg1.attacker_player ~ nil and arg1.attacker_player ~ arg1.defender_player"
         },
     },
     player_status_report = {

@@ -829,6 +829,29 @@ do
 end
 
 do
+    local function contact(attacker, defender, kind, result, damage)
+        return {attacking_unit_uuid = attacker, attacked_unit_uuid = defender, attack_type = kind,
+            attack_result = result or 'friendly_fire', damage = damage or 0}
+    end
+    local archive = damage_archive('body-blocked-shots', {
+        contact('p', 'ally', 'ranged'),
+        contact('p', 'ally', 'melee'),
+        contact('p', 'ally'),
+        contact('p', 'ally', 'ranged', 'blocked'),
+        contact('p', 'ally', 'ranged', 'friendly_fire', 1),
+        contact('ally', 'ally', 'ranged'),
+        contact('rager', 'ally', 'ranged'),
+        contact('p', 'rager', 'ranged'),
+    })
+    archive.datasources.PlayerProfiles.ally = {character_id = 'ally-id', name = 'Ally'}
+    local template = stock_report('mloc_player_shots_blocked_report', 'body-blocked-shots')
+    local data = generate_report(archive, template, false)
+    local label = template.values[1].label
+    assert(table.size(data.child_columns) == 1 and data.child_columns['ally-id'].values[label] == '1')
+    assert(data.child_rows.Player.child_columns['ally-id'].values[label] == '1')
+end
+
+do
     local legacy_attack = 'attacker_type = "Player" and damage > 0 and attacker_player ~ nil and defender_type ~ nil'
     local legacy_defense = 'defender_type = "玩家" and damage>0 and attacker_class ~ nil and defender_player ~ nil'
     local function old(name, dataset, predicate, values)
@@ -899,6 +922,14 @@ do
     saved.p1_mixed.values[3].label = '击杀'
     saved.p1_type.report_type = 'table'
     saved.p1_en.id, saved.p1_en.name, saved.p1_en.rows = 'p1_en', 'Renamed P1', {'defender_type'}
+    local shots = reports.get_report_template('mloc_player_shots_blocked_report')
+    local old_shots_filter = 'attack_result = "friendly_fire" and damage = 0 and defender_name ~ nil'
+    saved.shots = old(shots.name, shots.dataset_name, old_shots_filter, shots.values)
+    saved.shots.report_type, saved.shots.stock_filter_migration = shots.report_type, 1
+    saved.shots_override = utilities.safe_clone(saved.shots)
+    saved.shots_override.filter_function_string = 'return false'
+    saved.shots_custom = utilities.safe_clone(saved.shots)
+    saved.shots_custom.filters[2] = 'true'
     reports.register_report({name = builtin.name, filters = {'false'}})
     assert(reports.get_user_reports() == saved and saves == 1)
     reports.register_report(builtin)
@@ -919,6 +950,8 @@ do
     assert(saved.edited.filters[1] == legacy_attack..' ' and saved.override.filters[1] == legacy_attack
         and saved.override.filter_function_string == 'return false' and saved.manual.filters[1] == legacy_attack
         and saved.sparse.filters[1] == legacy_attack and saved.sparse.filters[3] == 'true')
+    assert(saved.shots.filters[1] == shots.filters[1] and saved.shots.values == shots.values)
+    assert(saved.shots_override.filters[1] == old_shots_filter and saved.shots_custom.filters[1] == old_shots_filter)
     local ability_template = stock_report('mloc_player_abilities_report', 'charges')
     for _, key in ipairs({'en', 'cn', 'tw'}) do
         assert(saved[key].filters[1] == ability_template.filters[1] and saved[key].stock_filter_migration == 1)

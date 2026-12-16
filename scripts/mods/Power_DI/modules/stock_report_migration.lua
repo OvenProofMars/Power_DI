@@ -59,6 +59,7 @@ end
 return function(saved, builtins, clone)
     local changed = false
     local attack = builtins.player_attack_report
+    local shots_blocked = builtins.player_shots_blocked_report
     for _, report in pairs(saved) do
         local spec = legacy[report.template_name]
         local filters = report.filters
@@ -74,6 +75,13 @@ return function(saved, builtins, clone)
                     break
                 end
             end
+        end
+        if report.template_name == shots_blocked.name and report.filter_function_string == nil
+            and report.report_type == shots_blocked.report_type and report.dataset_name == shots_blocked.dataset_name
+            and type(filters) == "table" and table.size(filters) == 1
+            and filters[1] == 'attack_result = "friendly_fire" and damage = 0 and defender_name ~ nil' then
+            report.filters = clone(shots_blocked.filters)
+            changed = true
         end
         if spec and report.filter_function_string == nil and report.stock_filter_migration ~= 1
             and type(filters) == "table" and type(filters[1]) == "string" and table.size(filters) == 1 then
