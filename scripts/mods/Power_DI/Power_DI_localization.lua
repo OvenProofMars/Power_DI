@@ -106,16 +106,6 @@ return {
 		["zh-cn"] = "将保存耗时写入 Darktide 控制台日志。排查卡顿时可启用此选项。",
 		["zh-tw"] = "將儲存耗時寫入 Darktide 主控台日誌。排查畫面卡頓時可啟用此選項。",
 	},
-	max_cycles_title = {
-		en = "Maximum cycles",
-		["zh-cn"] = "最大循环次数",
-		["zh-tw"] = "最大循環次數",
-	},
-	max_cycles_tooltip = {
-		en = "Maximum coroutine cycles per frame, increasing this number will speed up the data creation, but you risk dropping frames",
-		["zh-cn"] = "每帧的最大协程循环次数，增大此值会加快数据创建的速度，但导致掉帧的风险也会增大",
-		["zh-tw"] = "每幀可執行的協程最大迴圈次數，調高此值會加快數據處理速度，但可能導致畫面掉幀",
-	},
 	debug_mode_title = {
 		en = "Debug mode",
 		["zh-cn"] = "调试模式",

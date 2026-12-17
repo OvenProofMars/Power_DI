@@ -2,7 +2,7 @@ local fixture = dofile('tests/audit/fixture.lua')
 local mod, Promise = fixture.mod, fixture.Promise
 fixture.parse('modules/coroutine_manager.lua', 'modules/utilities.lua', 'modules/dataset_manager.lua',
     'modules/report_manager.lua', 'templates/dataset_templates.lua')
-mod.settings.max_cycles = 1
+fixture.set_query_step_ms(1)
 fixture.install_capture_receivers()
 Managers = {state = {}}
 package.loaded['scripts/utilities/items'] = {
@@ -35,6 +35,36 @@ assert(utilities.is_array({1, 2}) and not utilities.is_array({[1] = 1, [3] = 3})
 local worker = fixture.observe(coroutines.new(function() coroutine.yield(nil); return coroutine end))
 coroutines.update(); fixture.pump(); assert(not worker.done)
 coroutines.update(); fixture.pump(); assert(worker.done and worker.value == coroutine)
+
+do
+    fixture.set_query_step_ms(0.125)
+    for _, test in ipairs({
+        {dt = 1 / 120, first_slice = 3},
+        {dt = 1 / 60, first_slice = 6},
+        {dt = 1 / 30, first_slice = 7},
+        {dt = 1, first_slice = 7},
+        {dt = 0, first_slice = 6},
+        {dt = 0 / 0, first_slice = 6},
+        {dt = math.huge, first_slice = 6},
+        {first_slice = 6},
+    }) do
+        local processed = 0
+        local job = fixture.observe(coroutines.new(function()
+            for _ = 1, 21 do
+                if coroutines.must_yield() then coroutine.yield() end
+                processed = processed + 1
+            end
+            return processed
+        end))
+        coroutines.update(test.dt)
+        fixture.pump()
+        assert(not job.done and processed == test.first_slice, tostring(test.dt))
+        pump(job)
+        assert(job.value == 21 and processed == 21)
+    end
+    fixture.set_query_step_ms(1)
+end
+
 local template = {name = 'combined', required_datasources = {'A', 'B'}, legend = {group = 'string', damage = 'number'}, dataset_function = function(data)
     return data:append_dataset('A'):next(function() return data:append_dataset('B') end):next(function() data:complete_dataset() end)
 end}
@@ -1336,7 +1366,7 @@ do
     calls(ability_template)
 
     custom.id = 'locale-while-filtering'
-    coroutines.set_max_cycles(2)
+    fixture.set_query_step_ms(0.5)
     dmf_language, gain_lookups = 'en', 0
     local delayed = fixture.observe(reports.generate_report(archive, custom, false))
     fixture.pump(); coroutines.update(); fixture.pump()
@@ -1344,7 +1374,7 @@ do
     dmf_language = 'zh-cn'
     pump(delayed)
     assert(delayed.value.stale and not delayed.value[1] and not archive.reports[custom.id] and gain_lookups == 0)
-    coroutines.set_max_cycles(1)
+    fixture.set_query_step_ms(1)
 
     custom.id = 'superseded'
     local older = fixture.observe(reports.generate_report(archive, custom, false))

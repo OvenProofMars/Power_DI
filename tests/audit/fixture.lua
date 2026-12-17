@@ -4,6 +4,12 @@ package.path = darktide .. "/?.lua;" .. package.path
 BUILD = "release"
 local guid = 0
 Application = {guid = function() guid = guid + 1; return "test-" .. guid end}
+local cpu_ms, query_step_ms = 0, 0
+Application.query_performance_counter = function() return cpu_ms end
+Application.time_since_query = function(stamp)
+    cpu_ms = cpu_ms + query_step_ms
+    return cpu_ms - stamp
+end
 APPLICATION_SETTINGS = {game_version = "1.14.0"}
 Log = {error = function() end, warning = function() end}
 Mods = {lua = {loadstring = loadstring}}
@@ -42,6 +48,10 @@ require("scripts/foundation/utilities/class")
 require("scripts/foundation/utilities/settings")
 local Promise = require("scripts/foundation/utilities/promise")
 local fixture = {Promise = Promise}
+
+function fixture.set_query_step_ms(step)
+    query_step_ms = step
+end
 
 function fixture.load(path)
     return assert(loadfile(root .. "/" .. path))()

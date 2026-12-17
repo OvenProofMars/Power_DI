@@ -6,7 +6,6 @@ local mod, Promise = fixture.mod, fixture.Promise
 local disk = fixture.install_save_system()
 mod.settings.date_format = '%Y-%m-%d'
 package.loaded['scripts/utilities/items'] = {trait_description = function() return 'perk' end, display_name = function() return 'trait' end}
-mod.settings.max_cycles = 100
 mod.utilities = {get_gameplay_time = function() return 0 end}
 Managers.connection = {session_id = function() return 'local' end}
 Managers.state = {}

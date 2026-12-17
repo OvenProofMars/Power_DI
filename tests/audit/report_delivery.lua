@@ -104,7 +104,7 @@ return function(t)
             end
             return request
         end
-        if stage == 'pivot' then t.coroutines.set_max_cycles(1) end
+        if stage == 'pivot' then fixture.set_query_step_ms(1) end
         local view = open()
         local old_gate = assert(gates['same-object'])
         if stage == 'pivot' then
@@ -114,7 +114,7 @@ return function(t)
                 if started_pivot then break end
             end
             assert(started_pivot and not total(view), 'pivot did not suspend during filtering')
-            t.coroutines.set_max_cycles(100)
+            fixture.set_query_step_ms(0)
         elseif stage == 'settled' or stage == 'displayed' then
             resolve('same-object')
             if stage == 'settled' then

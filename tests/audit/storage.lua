@@ -566,7 +566,6 @@ unusable_archive({session_id = 'different'})
 -- Drive DMF lifecycle entrypoints with real managers and the headless game view boundary.
 local engine = dofile('tests/audit/ui_engine.lua').init(fixture)
 local app_disk = fixture.install_save_system()
-mod.settings.max_cycles = 100
 mod.settings.open_ui_on_end_screen = false
 local function noop() end
 CLASS = setmetatable({}, {__index = function(t, name)

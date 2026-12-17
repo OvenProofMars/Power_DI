@@ -47,7 +47,6 @@ end
 
 --Setting functions table--
 local setting_functions = {
-    max_cycles = PDI.coroutine_manager.set_max_cycles,
     debug_mode = PDI.set_debug_mode,
     auto_save =  PDI.save_manager.set_auto_save,
     auto_save_interval =  PDI.save_manager.set_auto_save_interval,
@@ -97,7 +96,7 @@ end
 function mod.update(dt)
     PDI.save_manager.update(dt)
     PDI.session_manager.archive_abandoned_checkpoints(archive_destination)
-    PDI.coroutine_manager.update()
+    PDI.coroutine_manager.update(dt)
 end
 
 --Trigger for updating settings--

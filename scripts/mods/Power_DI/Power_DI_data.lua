@@ -84,16 +84,6 @@ local mod_settings_data = {
                 default_value = false,
             },
             {
-                setting_id = "max_cycles",
-                title = "max_cycles_title",
-                tooltip = "max_cycles_tooltip",
-                type = "numeric",
-                default_value = 1000,
-                range = {100, 10000},
-                unit_text = "cycles",
-                decimals_number = 0
-            },
-            {
                 setting_id = "date_format",
                 title = "date_format_title",
                 tooltip = "date_format_tooltip",

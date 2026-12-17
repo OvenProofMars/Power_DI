@@ -1,16 +1,22 @@
-local mod = get_mod("Power_DI")
 local PDI
 local coroutine_manager = {}
 
 local queue = {}
-local max_cycles = mod:get("max_cycles")
-local yield_counter = 0
+local start_counter = Application.query_performance_counter
+local counter_ms = Application.time_since_query
+local DEFAULT_DT = 1 / 60
+local FRAME_FRACTION, MAX_BUDGET_MS = 0.05, 1
+local frame_counter, budget_ms
 
---Function to handle the coroutine queue--
-local function iterate_queue()
+coroutine_manager.update = function(dt)
     local item = queue[1]
     if item then
+        if type(dt) ~= "number" or not (dt > 0 and dt < math.huge) then dt = DEFAULT_DT end
+        -- Use only a small share of the last frame; a hitch never raises the cap.
+        budget_ms = math.min(dt * (1000 * FRAME_FRACTION), MAX_BUDGET_MS)
+        frame_counter = start_counter()
         local status, output = coroutine.resume(item.co)
+        frame_counter = nil
         if status == true then
             if coroutine.status(item.co) == "dead" then
                 table.remove(queue, 1)
@@ -31,13 +37,8 @@ end
 --Initializing module--
 coroutine_manager.init = function (input_table)
     PDI = input_table
-    coroutine_manager.max_cycles = mod:get("max_cycles")
 end
 
---Update function--
-coroutine_manager.update = function()
-    iterate_queue()
-end
 
 --Function to create a new coroutine, returns a promise--
 coroutine_manager.new = function(fn, ...)
@@ -53,16 +54,6 @@ end
 
 --Function to check if the coroutine must yield--
 coroutine_manager.must_yield = function()
-    yield_counter = yield_counter + 1
-    if yield_counter >= max_cycles then
-        yield_counter = 0
-        return true
-    end
-    return false
-end
-
---Function to set the max cycles--
-coroutine_manager.set_max_cycles = function (value)
-    max_cycles = value
+    return frame_counter ~= nil and counter_ms(frame_counter) >= budget_ms
 end
 return coroutine_manager
