@@ -5,7 +5,8 @@ local dataset_manager = {}
 dataset_manager.registered_datasets = {}
 local function_set, must_yield, is_array
 local publications = setmetatable({}, {__mode = "k"})
-local CACHE_FORMAT = "pdi-audit-1:"
+local builtin_datasets = {}
+local BUILTIN_CACHE_FORMAT, CUSTOM_CACHE_FORMAT = "pdi-audit-1:", "pdi-audit-2:"
 
 --Wrap a function with a the coroutine yield check--
 local function coroutine_wrapper(self,fn)
@@ -54,6 +55,10 @@ local function append_datasource_coroutine (self, datasource_name)
             for k, v in pairs(datasource) do
                 if must_yield(self) then
                     coroutine.yield()
+                end
+                if rawget(input_table, k) ~= nil then
+                    error(("Dataset %q cannot append datasource %q: duplicate key %q. Use unique keys or merge the rows explicitly.")
+                        :format(self.name, datasource_name, tostring(k)), 0)
                 end
                 input_table[k] = PDI.utilities.safe_clone(v)
             end
@@ -277,6 +282,7 @@ dataset_manager.init = function (input_table)
     local dataset_templates = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\dataset_templates]])
     for dataset_name, dataset_template in pairs(dataset_templates) do
         mod.datasets.register_dataset(dataset_template)
+        builtin_datasets[dataset_template.name] = true
     end
 end
 
@@ -334,7 +340,8 @@ dataset_manager.get_dataset_template = function(dataset_name)
 end
 
 local function dataset_cache_key(template)
-    local key = CACHE_FORMAT .. template.hash
+    -- Built-in templates only append to empty datasets; old custom caches may hide collisions.
+    local key = (builtin_datasets[template.name] and BUILTIN_CACHE_FORMAT or CUSTOM_CACHE_FORMAT) .. template.hash
     if template.uses_minion_categories then
         key = key .. ":" .. PDI.lookup_manager.get_minion_categories_revision()
     end

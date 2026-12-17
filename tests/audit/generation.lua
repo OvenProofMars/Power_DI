@@ -35,7 +35,7 @@ assert(utilities.is_array({1, 2}) and not utilities.is_array({[1] = 1, [3] = 3})
 local worker = fixture.observe(coroutines.new(function() coroutine.yield(nil); return coroutine end))
 coroutines.update(); fixture.pump(); assert(not worker.done)
 coroutines.update(); fixture.pump(); assert(worker.done and worker.value == coroutine)
-local template = {name = 'combined', required_datasources = {'A', 'B'}, legend = {}, dataset_function = function(data)
+local template = {name = 'combined', required_datasources = {'A', 'B'}, legend = {group = 'string', damage = 'number'}, dataset_function = function(data)
     return data:append_dataset('A'):next(function() return data:append_dataset('B') end):next(function() data:complete_dataset() end)
 end}
 datasets.register_dataset(template)
@@ -54,6 +54,34 @@ assert(second.value[1][1].x == 'other' and a.datasets.combined ~= b.datasets.com
 assert(not a.dataset_template_hash_lookup.combined or a.dataset_revision_lookup.combined == 1)
 local hit = fixture.observe(datasets.generate_dataset(a, template, false)); pump(hit); assert(hit.value[2])
 datasets.invalidate_session(a); assert(not next(a.datasets) and not next(a.dataset_revision_lookup))
+
+do
+    local first = {group = 'actors', damage = 10}
+    local second = {group = 'actors', damage = 1}
+    local report = {id = 'append-report', dataset_name = template.name, columns = {'group'}, rows = {},
+        values = {{type = 'sum', label = 'Damage', field_name = 'damage', visible = true}},
+    }
+    local disjoint = session('keyed-append', {['event-a'] = first}, {['event-b'] = second})
+    local successful = fixture.observe(reports.generate_report(disjoint, report, false))
+    pump(successful)
+    assert(successful.value[1].values_as_rows[1].values[1] == 11)
+
+    local function rejects_collision(archive, key)
+        local rejected = fixture.observe(reports.generate_report(archive, report, false))
+        pump(rejected)
+        local message = rejected.error and tostring(rejected.error.error)
+        assert(message and message:find('Dataset "combined" cannot append datasource "B": duplicate key "' .. key .. '"', 1, true))
+        assert(not archive.reports[report.id])
+    end
+    local legacy = session('cached-key-collision', {['event-a'] = first}, {['event-a'] = second})
+    legacy.datasets[template.name] = {['event-a'] = second}
+    legacy.dataset_revision_lookup[template.name] = 1
+    legacy.dataset_template_hash_lookup[template.name] = 'pdi-audit-1:' .. template.hash
+    rejects_collision(legacy, 'event-a')
+    local sparse = session('sparse-key-collision', {[1] = first, [3] = first}, {second})
+    rejects_collision(sparse, '1')
+    assert(not sparse.datasets[template.name] and sparse.datasources.A[1].damage == 10)
+end
 local failing = {name = 'failure', required_datasources = {'A'}, legend = {}, dataset_function = function(data)
     return data:iterate_datasource('A', function() error('transform failed') end):next(function() data:complete_dataset() end)
 end}
