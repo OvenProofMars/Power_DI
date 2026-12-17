@@ -5626,7 +5626,7 @@ ui_manager.setup_pivot_table = function(session)
             item_template.passes[1].style.font_size = font_size * 2
             item_template.passes[1].style.default_font_size = font_size * 2
         end
-        item_template.name = column_name
+        item_template.name = "pivot_column_" .. column_settings.key
         column_widget_templates[#column_widget_templates+1] = item_template
     end
 
@@ -5857,10 +5857,6 @@ ui_manager.setup_pivot_table = function(session)
         local last_child_index
 
         local utilities_localize = PDI.utilities.localize
-
-        if level ~= 0 then
-            table.sort(input_table,function(v1,v2) return v1.name < v2.name end)
-        end
 
         for index, value in ipairs(input_table) do
             local current_index = #row_widget_templates+1

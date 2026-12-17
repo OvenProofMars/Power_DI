@@ -122,6 +122,45 @@ local unknown_actor_fields = {
     attacker_type = true, attacker_class = true, defender_type = true, defender_class = true,
 }
 local unavailable_operand = {}
+local missing_group = "~missing"
+local unknown_combatant = "mloc_unknown_combatant"
+
+-- String keys survive serialization without conflating numbers and strings.
+local function group_key(value, unknown_actor)
+    if value == nil then return unknown_actor and unknown_combatant or missing_group end
+    local kind = type(value)
+    if kind == "string" then
+        if value:sub(1, 1) == "~" or value == unknown_combatant then return "~s" .. value end
+        return value
+    elseif kind == "number" then
+        return "~n" .. string.format("%.17g", value == 0 and 0 or value)
+    elseif kind == "boolean" then
+        return value and "~btrue" or "~bfalse"
+    end
+    error("Cannot group a pivot by a " .. kind .. " value")
+end
+
+local function describe_group(key)
+    if key == missing_group then return {key = key, name = "—"} end
+    if key:sub(1, 1) ~= "~" then return {key = key, name = key} end
+    local name = key:sub(3)
+    local number = key:sub(1, 2) == "~n" and tonumber(name)
+    if number and number == number then return {key = key, name = tostring(number), number = number} end
+    return {key = key, name = name}
+end
+
+local function group_less(a, b)
+    if a.key == missing_group then return false end
+    if b.key == missing_group then return true end
+    if a.number ~= nil then
+        if b.number == nil then return true end
+        if a.number ~= b.number then return a.number < b.number end
+    elseif b.number ~= nil then
+        return false
+    end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.key < b.key
+end
 
 local function accumulate(column, measures, item, combat)
     local values = column.values
@@ -167,9 +206,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
     local output_data =  report_output.data
     local combat = template.dataset_name == "mloc_dataset_attack_reports"
     local function group(item, field)
-        local value = item[field]
-        if combat and value == nil and unknown_actor_fields[field] then return "mloc_unknown_combatant" end
-        return value or "nil"
+        return group_key(item[field], combat and unknown_actor_fields[field])
     end
 
     PDI.debug("generate_pivot_table_report_coroutine", "group data start")
@@ -286,17 +323,15 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                     coroutine:yield()
                 end
 
-                local index = #output_table+1
-                output_table[index] = {}
-                local output_row_table = output_table[index]
-                output_row_table.name = row_name
+                local output_row_table = describe_group(row_name)
+                output_table[#output_table + 1] = output_row_table
 
                 if row_table.child_rows then
                     output_row_table.children = {}
                     generate_rows_structure(row_table, output_row_table.children)
                 end
             end
-            table.sort(output_table, function(a,b) return a.name < b.name end)
+            table.sort(output_table, group_less)
         end
     end
 
@@ -313,11 +348,8 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                     coroutine:yield()
                 end
 
-                local index = #output_table+1
-                output_table[index] = {}
-                local output_column_table = output_table[index]
-                
-                output_column_table.name = column_name
+                local output_column_table = describe_group(column_name)
+                output_table[#output_table + 1] = output_column_table
                 output_column_table.type = column_type
 
                 if column_table.child_columns then
@@ -325,7 +357,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                     generate_columns_structure(column_table, output_column_table.children)
                 end
             end
-            table.sort(output_table, function(a,b) return a.name < b.name end)
+            table.sort(output_table, group_less)
         end
     end
     
@@ -343,7 +375,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                     coroutine:yield()
                 end
 
-                local column = source_columns_table[v.name]
+                local column = source_columns_table[v.key]
                 local value = column and column.values and column.values[measure_index]
                 table.insert(output_table, value == nil and "—" or value)
                 for k2, v2 in ipairs(source_columns_table) do
@@ -362,7 +394,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
         local indexed_child_rows = indexed_array.children
         if indexed_child_rows then
             for _, indexed_child_row in pairs(indexed_child_rows) do
-                local source_child_row = source_table.child_rows[indexed_child_row.name]
+                local source_child_row = source_table.child_rows[indexed_child_row.key]
                 generate_values_structure(source_child_row, indexed_child_row, indexed_columns_array, measure_index)
             end
         end
@@ -510,7 +542,7 @@ report_manager.locale_fingerprint = function()
 end
 
 local function report_cache_key(revision, template, fingerprint)
-    return "pdi-audit-4:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
+    return "pdi-audit-5:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
 end
 
 report_manager.check_report_template_hash = function(session, template, fingerprint)

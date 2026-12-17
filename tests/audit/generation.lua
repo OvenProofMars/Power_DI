@@ -205,9 +205,31 @@ do
         assert(second.name == 'second' and second.values[1] == '—' and second.values[2] == zero)
     end
     local cache_keys = archive.report_template_hash_lookup
-    cache_keys[template.id] = cache_keys[template.id]:gsub('^pdi%-audit%-4:', 'pdi-audit-3:')
+    cache_keys[template.id] = cache_keys[template.id]:gsub('^pdi%-audit%-%d+:', 'pdi-audit-3:')
     local rebuilt = generate()
     assert(not rebuilt[2] and rebuilt[1] ~= pivot and generate()[2])
+end
+
+do
+    local events, names = {}, {'2', '100', '100', 'false', 'nil', '~missing', '—'}
+    for i, value in ipairs({2, 100, '100', false, 'nil', '~missing'}) do
+        events[i] = {group = value, attacker_name = value, damage = i}
+    end
+    events[7] = {damage = 7}
+    local archive = session('mixed-pivot-groups', events, {})
+    local template = {id = 'mixed-pivot-groups', dataset_name = 'pivot', columns = {'group'}, rows = {'attacker_name'},
+        values = {{type = 'sum', label = 'Damage', field_name = 'damage', visible = true}},
+    }
+    local generated = fixture.observe(reports.generate_report(archive, template, false))
+    pump(generated)
+    local pivot = assert(generated.value, tostring(generated.error and generated.error.error))[1]
+    assert(#pivot.rows == #names and #pivot.columns == #names)
+    local measure = pivot.values_as_rows[1]
+    for i, name in ipairs(names) do
+        assert(pivot.rows[i].name == name and pivot.columns[i].name == name)
+        assert(measure.values[i] == i and measure.children[i].values[i] == i)
+        assert(measure.children[i].values[i % #names + 1] == '—')
+    end
 end
 
 local invalid = utilities.safe_clone(report); invalid.id = 'invalid'; invalid.filters = {'health_damage >'}

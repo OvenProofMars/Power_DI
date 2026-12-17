@@ -151,7 +151,8 @@ assert(disk.active.a and disk.active.a.kind == 'save',
 finish(disk.active.a, nil, 'cache save failed')
 local pivot = engine.draw(view)
 assert(pivot.columns_frame, 'cache save failure must not discard the pivot')
-assert(pivot['Profile A'] and not pivot['Profile local'], 'player header must use the displayed archive')
+assert(pivot['pivot_column_same-profile-id'].content.column_title.text == 'Profile A',
+    'player header must use the displayed archive')
 
 engine.click('report_edit')
 view:update(0, 0)
