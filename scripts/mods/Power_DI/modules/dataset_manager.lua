@@ -344,6 +344,9 @@ local function dataset_cache_key(template)
     if template.uses_game_build then
         key = key .. ":" .. APPLICATION_SETTINGS.game_version
     end
+    if template.uses_master_items then
+        key = key .. ":" .. PDI.lookup_manager.get_master_items_revision()
+    end
     return key
 end
 

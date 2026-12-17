@@ -5,7 +5,10 @@ fixture.parse('modules/coroutine_manager.lua', 'modules/utilities.lua', 'modules
 mod.settings.max_cycles = 1
 fixture.install_capture_receivers()
 Managers = {state = {}}
-package.loaded['scripts/utilities/items'] = {trait_description = function() return 'perk' end, display_name = function() return 'trait' end}
+package.loaded['scripts/utilities/items'] = {
+    trait_description = function(definition) return definition.fixture_display or 'perk' end,
+    display_name = function() return 'trait' end,
+}
 local utilities = fixture.load('modules/utilities.lua')
 local coroutines = fixture.load('modules/coroutine_manager.lua')
 local datasets = fixture.load('modules/dataset_manager.lua')
@@ -388,9 +391,11 @@ buffs.fixture_channel = {interval_attack_damage_profile = damage_profiles.fixtur
 buffs.fixture_improved_channel = {interval_attack_damage_profile = damage_profiles.fixture_improved_channel}
 
 local items = {known = {trait = 'known_trait'}, unknown = {trait = 'unknown_trait'}, orphan = {trait = 'orphan_trait'}}
-local cached_items
+local cached_items, item_version
+item_version = 'initial'
+pdi.save_manager = {save = function() end}
 Managers.backend = {interfaces = {master_data = {items_cache = function()
-    return {get_cached = function() return cached_items end}
+    return {get_cached = function() return cached_items end, get_version = function() return item_version end}
 end}}}
 local function start_lookups(breeds, initial_items)
     package.loaded['scripts/settings/breed/breeds'] = breeds
@@ -428,7 +433,7 @@ for name, game_object_type in pairs(melee_disablers) do
     breeds[name] = {breed_type = 'minion', game_object_type = game_object_type, tags = {special = true, disabler = true}}
 end
 local original_breeds_hash = utilities.hash(breeds)
-local categories = start_lookups(breeds)
+local categories = start_lookups(breeds, items)
 assert(utilities.hash(breeds) == original_breeds_hash)
 for name in pairs(melee_disablers) do
     assert(categories[name].attack_type == 'loc_contract_task_weapon_type_melee', name)
@@ -684,6 +689,29 @@ assert(initial_blocks.child_columns.id.values.mloc_blocked_attacks == '1')
 assert(enriched.datasets[block_template.dataset_name][1].enemy_name == 'frontier_bile_spitter')
 for _, template in ipairs(stock_templates) do generate_report(enriched, template, true) end
 generate_report(s, report, true)
+
+do
+    local buff_report = stock_report('mloc_player_buffs_report', 'buff-item-refresh')
+    buff_report.rows = {'source_name'}
+    local label = buff_report.values[1].label
+    local before = generate_report(enriched, buff_report, false)
+    assert(before.child_rows.perk.child_columns.id.values[label] == '1')
+    generate_report(enriched, buff_report, true)
+
+    cached_items = utilities.safe_clone(items)
+    cached_items.known.fixture_display = 'Updated perk'
+    item_version = 'updated'
+    pdi.lookup_manager.add_master_item_lookup_table()
+    local after = generate_report(enriched, buff_report, false)
+    assert(not after.child_rows.perk and after.child_rows['Updated perk'].child_columns.id.values[label] == '1')
+    assert(after.child_columns.id.values[label] == before.child_columns.id.values[label])
+    generate_report(enriched, buff_report, true)
+    generate_report(enriched, tag_template, true)
+    generate_report(enriched, attack_template, true)
+
+    cached_items, item_version = items, 'initial'
+    pdi.lookup_manager.add_master_item_lookup_table()
+end
 
 local updated_breeds = utilities.safe_clone(breeds)
 updated_breeds.frontier_bile_spitter = {

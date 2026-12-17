@@ -6,6 +6,7 @@ local game_lookup_tables = {}
 local registered_lookup_tables = {}
 local minion_categories_revision
 local damage_categories_revision
+local master_items_revision = "unavailable"
 local CUSTOM_LOOKUP_PATH = "Power_DI/scripts/mods/Power_DI/templates/custom_lookup_table_templates/"
 
 
@@ -53,6 +54,10 @@ lookup_manager.get_damage_categories_revision = function()
     return damage_categories_revision
 end
 
+lookup_manager.get_master_items_revision = function()
+    return master_items_revision
+end
+
 local function add_custom_lookup_tables()
     local index = mod:io_dofile(CUSTOM_LOOKUP_PATH.."index")
     for _, value in ipairs(index) do
@@ -97,6 +102,8 @@ end
 lookup_manager.add_master_item_lookup_table = function()
     local cached_items = master_data_items_cache:get_cached()
     game_lookup_tables["MasterItems"] = utilities.safe_clone(cached_items)
+    local version = cached_items and master_data_items_cache:get_version()
+    master_items_revision = version and "backend:" .. tostring(version) or cached_items and "bundled" or "unavailable"
     if cached_items and registered_lookup_tables.damage_categories then
         local categories = mod:io_dofile(CUSTOM_LOOKUP_PATH.."damage_categories")
         local revision = hash_damage_categories(categories)

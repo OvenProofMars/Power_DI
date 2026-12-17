@@ -435,10 +435,6 @@ local player_buffs = function(data)
     local slots = {"slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3"}
     local types = {WEAPON_MELEE = "mloc_melee_weapon", WEAPON_RANGED = "mloc_ranged_weapon", GADGET = "mloc_curio"}
     local master_items = data.lookup_proxies.MasterItems
-    if not master_items then
-        local cache = Managers.backend.interfaces.master_data:items_cache()
-        master_items = cache and cache:get_cached()
-    end
     local traits = data.lookup_proxies.weapon_trait_templates
     local templates = data.lookup_proxies.BuffTemplates
     local talents = data.lookup_proxies.buff_to_talent
@@ -725,6 +721,7 @@ dataset_templates = {
         name = "mloc_dataset_player_buffs",
         dataset_function = player_buffs,
         uses_game_build = true,
+        uses_master_items = true,
         required_datasources = {
             "PlayerBuffExtension",
             "UnitSpawnerManager",
