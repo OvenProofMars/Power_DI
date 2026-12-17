@@ -442,11 +442,11 @@ local player_buffs = function(data)
     local traits = data.lookup_proxies.weapon_trait_templates
     local templates = data.lookup_proxies.BuffTemplates
     local talents = data.lookup_proxies.buff_to_talent
-    local names = data.lookup_proxies.buff_templates
-    -- Slot indices come from a build-specific, sorted game lookup.
+    -- Numeric buff and slot IDs come from build-specific, sorted registries.
     local game_version = data.session.info and data.session.info.game_version
-    local slot_names = game_version and game_version == APPLICATION_SETTINGS.game_version
-        and data.lookup_proxies.player_inventory_slot_names
+    local same_build = game_version ~= nil and game_version == APPLICATION_SETTINGS.game_version
+    local names = same_build and data.lookup_proxies.buff_templates
+    local slot_names = same_build and data.lookup_proxies.player_inventory_slot_names
     local function record_item(by_slot, unique, name, item)
         by_slot[name] = by_slot[name] == nil and item or false
         unique[name] = unique[name] == nil and item or false
@@ -493,15 +493,17 @@ local player_buffs = function(data)
             local profile = profiles[v.unit_uuid]
             v.player_name = profile and profile.name
             v.player = profile and profile.character_id
-            local name = v.buff_template_id and names[v.buff_template_id]
+            local name = v.buff_template_name or names and v.buff_template_id and names[v.buff_template_id]
             local template = name and templates[name]
             local category = template and template.buff_category
-            v.template_name, v.buff_category = name, category
+            v.template_name, v.buff_category = name or "Unknown", category
             v.class_name, v.icon = template and template.class_name, template and template.icon
-            local parent_name = v.optional_parent_buff_id and names[v.optional_parent_buff_id]
+            local parent_id = v.optional_parent_buff_id
+            local parent_name = v.parent_buff_template_name or names and parent_id and names[parent_id]
+            v.parent_template_name = parent_name or parent_id and "Unknown"
             local parent = parent_name and templates[parent_name]
             if parent then
-                v.parent_template_name, v.parent_buff_category = parent_name, parent.buff_category
+                v.parent_buff_category = parent.buff_category
                 v.parent_class_name, v.parent_icon = parent.class_name, parent.icon
             end
             local items = player_items[v.unit_uuid]
@@ -530,6 +532,7 @@ local player_buffs = function(data)
                 v.source_item_name, v.source_name, v.source_icon = "Unknown", "Unknown", "Unknown"
             end
             v.buff_template_id, v.optional_lerp_value, v.optional_parent_buff_id = nil, nil, nil
+            v.buff_template_name, v.parent_buff_template_name = nil, nil
             v.optional_item_slot_id, v.player_unit_uuid, v.unit_position, v.activation_frame = nil, nil, nil, nil
         end)
     end):next(function() data:complete_dataset() end)
@@ -711,6 +714,7 @@ dataset_templates = {
     player_buffs = {
         name = "mloc_dataset_player_buffs",
         dataset_function = player_buffs,
+        uses_game_build = true,
         required_datasources = {
             "PlayerBuffExtension",
             "UnitSpawnerManager",

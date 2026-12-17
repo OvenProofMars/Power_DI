@@ -190,15 +190,18 @@ local rpc_player_unit_exit_coherency = function (self, channel_id, game_object_i
     output_table[#output_table+1] = temp_table
 end
 local function add_buff_row(self, unit, unit_uuid, event, buff_template_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id, server_index)
+    local names = NetworkLookup.buff_templates
     local row = {
         event = event,
         unit_uuid = unit_uuid,
         unit_position = get_position(unit),
         time = get_gameplay_time(),
         buff_template_id = buff_template_id,
+        buff_template_name = names[buff_template_id],
         optional_lerp_value = optional_lerp_value,
         optional_item_slot_id = optional_item_slot_id,
         optional_parent_buff_id = optional_parent_buff_template_id,
+        parent_buff_template_name = optional_parent_buff_template_id and names[optional_parent_buff_template_id],
         from_talent_id = from_talent_id,
         from_specialization = from_talent_id,
         server_index = server_index,

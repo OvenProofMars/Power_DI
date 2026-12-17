@@ -41,6 +41,7 @@ Vector3 = {to_array = function(value) return {unpack(value)} end}
 NetworkLookup = {
     material_type_lookup = {"plasteel"}, material_size_lookup = {"small"},
     interaction_result = {"success"}, player_inventory_slot_names = {"slot_primary"},
+    buff_templates = {[3] = "fixture_buff", [5] = "fixture_parent"},
 }
 
 -- Engine callbacks at the DMF boundary; the wrappers, registrations and row builders are PDI's.
@@ -217,6 +218,7 @@ check("stack metadata lifetime and sparse capture", function()
     assert(events[2].server_index == 8 and events[3].server_index == 7 and events[4].server_index == 8)
     for _, row in ipairs(events) do
         assert(row.buff_template_id == 3 and row.optional_parent_buff_id == 5 and row.optional_item_slot_id == 4)
+        assert(row.buff_template_name == "fixture_buff" and row.parent_buff_template_name == "fixture_parent")
         assert(row.from_talent_id == 13 and row.from_specialization == 13 and row.optional_lerp_value == 0.25)
     end
 end)
@@ -408,6 +410,8 @@ check("authority capture follows the live host and never echoes a client receive
     assert(#client.InteracteeSystem == 1 and not client.InteracteeSystem[1].capture_scope
         and client.InteracteeSystem[1].interactor_unit_uuid == uuid(actor))
     assert(#client.PlayerBuffExtension == 1 and #client.AuthorityPlayerBuffEvents == 0)
+    assert(client.PlayerBuffExtension[1].buff_template_name == "fixture_buff"
+        and not client.PlayerBuffExtension[1].parent_buff_template_name)
 
     game_session.host, game_session.server = true, true
     target._is_server = true

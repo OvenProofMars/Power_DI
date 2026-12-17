@@ -474,7 +474,7 @@ assert(sweep.damage_profile == blade and damage_profiles.fixture_blade == blade
     and blade.name == 'fixture_blade' and table.size(blade) == 1)
 
 local builtins = fixture.load('templates/dataset_templates.lua')
-local enriched = {info = {session_id = 'e'}, datasources = {
+local enriched = {info = {session_id = 'e', game_version = APPLICATION_SETTINGS.game_version}, datasources = {
     PlayerProfiles = {p = {name = 'Player', character_id = 'id', loadout = {slot_primary = {__master_item = {
         item_type = 'WEAPON_MELEE', display_name = 'Sword',
         perks = {{id = 'missing'}, {id = 'unknown'}, {id = 'orphan'}, {id = 'known'}},
@@ -570,6 +570,52 @@ do
     datasets.prepare_session(old); reports.prepare_session(old)
     local old_pivot = generate_report(old, template, false)
     assert(old_pivot.child_rows.Unknown.child_columns.id.values[label] == '7')
+end
+
+do
+    local version = APPLICATION_SETTINGS.game_version
+    local events = {
+        {unit_uuid = 'p', event = 'add_buff', buff_template_id = 1, optional_parent_buff_id = 3},
+        {unit_uuid = 'p', event = 'add_buff', buff_template_id = 1, optional_parent_buff_id = 3,
+            buff_template_name = 'child_buff', parent_buff_template_name = 'known_buff'},
+        {unit_uuid = 'p', event = 'remove_buff', buff_template_id = 1, optional_parent_buff_id = 3,
+            buff_template_name = 'retired_buff', parent_buff_template_name = 'retired_parent'},
+        {unit_uuid = 'p', event = 'add_buff', buff_template_id = 99},
+    }
+    local archive = {
+        info = {session_id = 'buff-identity', game_version = version},
+        datasources = {PlayerProfiles = enriched.datasources.PlayerProfiles, PlayerBuffExtension = events},
+    }
+    sources.add_datasources(archive)
+    datasets.prepare_session(archive); reports.prepare_session(archive)
+    local template = stock_report('mloc_player_buffs_report', 'buff-identity')
+    template.rows = {'template_name', 'parent_template_name'}
+    local label = template.values[1].label
+    local initial = generate_report(archive, template, false)
+    local rows = archive.datasets[template.dataset_name]
+    assert(rows[1].template_name == 'known_buff' and rows[1].parent_template_name == 'child_buff')
+    assert(rows[2].template_name == 'child_buff' and rows[2].parent_template_name == 'known_buff'
+        and rows[2].parent_buff_category == 'talents')
+    assert(rows[3].template_name == 'retired_buff' and rows[3].parent_template_name == 'retired_parent'
+        and not rows[3].buff_category and not rows[3].parent_buff_category)
+    assert(rows[4].template_name == 'Unknown' and not rows[4].parent_template_name)
+    assert(initial.child_columns.id.values[label] == '4')
+    generate_report(archive, template, true)
+
+    -- The same archive must not reuse a cache generated with another build's lookup.
+    APPLICATION_SETTINGS.game_version = 'different-build'
+    local pivot = generate_report(archive, template, false)
+    local rebuilt = archive.datasets[template.dataset_name]
+    assert(rebuilt ~= rows and rebuilt[1].template_name == 'Unknown' and rebuilt[1].parent_template_name == 'Unknown'
+        and rebuilt[1].source_name == 'Unknown')
+    assert(rebuilt[2].template_name == 'child_buff' and rebuilt[2].parent_template_name == 'known_buff')
+    assert(rebuilt[3].template_name == 'retired_buff' and rebuilt[3].parent_template_name == 'retired_parent')
+    assert(pivot.child_columns.id.values[label] == '4' and pivot.child_rows.Unknown.child_columns.id.values[label] == '2')
+    assert(pivot.child_rows.retired_buff.child_rows.retired_parent.child_columns.id.values[label] == '1')
+    assert(events[1].buff_template_id == 1 and events[2].buff_template_name == 'child_buff'
+        and not rebuilt[2].buff_template_name and not rebuilt[2].parent_buff_template_name)
+    generate_report(archive, template, true)
+    APPLICATION_SETTINGS.game_version = version
 end
 
 local attack_template = stock_report('mloc_attack_report', 'attacks')
