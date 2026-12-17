@@ -443,15 +443,25 @@ local player_buffs = function(data)
     local templates = data.lookup_proxies.BuffTemplates
     local talents = data.lookup_proxies.buff_to_talent
     local names = data.lookup_proxies.buff_templates
+    -- Slot indices come from a build-specific, sorted game lookup.
+    local game_version = data.session.info and data.session.info.game_version
+    local slot_names = game_version and game_version == APPLICATION_SETTINGS.game_version
+        and data.lookup_proxies.player_inventory_slot_names
+    local function record_item(by_slot, unique, name, item)
+        by_slot[name] = by_slot[name] == nil and item or false
+        unique[name] = unique[name] == nil and item or false
+    end
     return data:append_dataset("PlayerBuffExtension"):next(function()
         return data:iterate_datasource("PlayerProfiles", function(key, profile)
             profiles[key] = profile
-            local items = {}
-            player_items[key] = items
+            local slot_items, unique_items = {}, {}
+            player_items[key] = {slots = slot_items, unique = unique_items}
             for _, slot_name in ipairs(slots) do
                 local slot = profile.loadout and profile.loadout[slot_name]
                 local item = slot and slot.__master_item
                 if item then
+                    local by_slot = {}
+                    slot_items[slot_name] = by_slot
                     local function add(entries, kind)
                         for _, entry in ipairs(entries or {}) do
                             local definition = master_items and master_items[entry.id]
@@ -465,8 +475,11 @@ local player_buffs = function(data)
                                 if kind == "Perk" then display = string.gsub(display, "%%", " percent") end
                                 local value = {item_type = types[item.item_type], item_display_name = item.display_name,
                                     type = kind, display_name = display, icon = definition.icon}
-                                items[buff.name] = value
-                                if buff.child_buff_template then items[buff.child_buff_template] = value end
+                                record_item(by_slot, unique_items, buff.name, value)
+                                local child = buff.child_buff_template
+                                if child and child ~= buff.name then
+                                    record_item(by_slot, unique_items, child, value)
+                                end
                             end
                         end
                     end
@@ -492,15 +505,24 @@ local player_buffs = function(data)
                 v.parent_class_name, v.parent_icon = parent.class_name, parent.icon
             end
             local items = player_items[v.unit_uuid]
-            local item = items and name and items[name]
+            local item = items and items.unique[name]
+            local slot_id = v.optional_item_slot_id
+            if item ~= nil and slot_id ~= nil then
+                local slot = slot_names and slot_names[slot_id]
+                if slot ~= "none" then
+                    local by_slot = items.slots[slot]
+                    -- An explicit slot rules out a guess from another slot.
+                    item = by_slot and by_slot[name] or false
+                end
+            end
             local talent = name and talents[name]
             if item then
                 v.source_category, v.source_sub_category = item.item_type, item.type
                 v.source_item_name, v.source_name, v.source_icon = item.item_display_name, item.display_name, item.icon
-            elseif talent then
+            elseif item ~= false and talent then
                 v.source_category, v.source_sub_category = "Talent", "Talent"
                 v.source_item_name, v.source_name, v.source_icon = "N.a.", talent.display_name, talent.icon
-            elseif category == "talents" then
+            elseif item ~= false and category == "talents" then
                 v.source_category, v.source_sub_category = "Talent", "Talent"
                 v.source_item_name, v.source_name = "N.a.", "Unknown"
             else

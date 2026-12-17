@@ -161,12 +161,16 @@ package.loaded['scripts/settings/equipment/weapon_traits/weapon_trait_templates'
     known_trait = {buffs = {known_buff = true}}, orphan_trait = {buffs = {unknown_template = true}},
 }
 package.loaded['scripts/settings/buff/buff_templates'] = {
-    known_buff = {name = 'known_buff', buff_category = 'talents'},
+    known_buff = {name = 'known_buff', buff_category = 'talents', child_buff_template = 'child_buff'},
+    child_buff = {name = 'child_buff', buff_category = 'talents'},
 }
 package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {
     fixture_archetype = {fixture_talent = {buff_template_name = 'known_buff', display_name = 'joined talent'}},
 }
-NetworkLookup = {buff_templates = {'known_buff', 'unknown_buff'}}
+NetworkLookup = {
+    buff_templates = {'known_buff', 'unknown_buff', 'child_buff'},
+    player_inventory_slot_names = {'none', 'slot_attachment_1', 'slot_attachment_2', 'slot_attachment_3'},
+}
 
 local MELEE = 'mloc_1_melee_weapon_damage'
 local RANGED = 'mloc_2_ranged_weapon_damage'
@@ -525,6 +529,47 @@ local function generate_report(session, template, cache_hit)
     assert(not generated.error, template.name or template.id)
     assert(generated.value[2] == cache_hit, template.id .. ': unexpected cache status')
     return generated.value[1].data
+end
+
+do
+    local function curio(name)
+        return {__master_item = {item_type = 'GADGET', display_name = name, perks = {{id = 'known'}}}}
+    end
+    local function buff(slot, id)
+        return {unit_uuid = 'p', event = 'add_buff', buff_template_id = id or 1, optional_item_slot_id = slot}
+    end
+    local events = {buff(2), buff(3), buff(2, 3), buff(), buff(4), buff(99), buff(1)}
+    local archive = {
+        info = {session_id = 'buff-slots', game_version = APPLICATION_SETTINGS.game_version},
+        datasources = {
+            PlayerProfiles = {p = {name = 'Player', character_id = 'id', loadout = {
+                slot_attachment_1 = curio('First curio'), slot_attachment_2 = curio('Second curio'),
+            }}},
+            PlayerBuffExtension = events,
+        },
+    }
+    sources.add_datasources(archive)
+    datasets.prepare_session(archive); reports.prepare_session(archive)
+    local template = stock_report('mloc_player_buffs_report', 'buff-slots')
+    template.rows = {'source_item_name'}
+    local label = template.values[1].label
+    local pivot = generate_report(archive, template, false)
+    local rows = archive.datasets[template.dataset_name]
+    for i, item in ipairs({'First curio', 'Second curio', 'First curio', 'Unknown', 'Unknown', 'Unknown', 'Unknown'}) do
+        assert(rows[i].source_item_name == item, 'buff source at row '..i)
+    end
+    assert(pivot.child_columns.id.values[label] == '7')
+    assert(pivot.child_rows['First curio'].child_columns.id.values[label] == '2')
+    assert(pivot.child_rows['Second curio'].child_columns.id.values[label] == '1')
+    assert(pivot.child_rows.Unknown.child_columns.id.values[label] == '4')
+    assert(events[1].optional_item_slot_id == 2 and events[2].optional_item_slot_id == 3)
+    generate_report(archive, template, true)
+
+    -- Do not decode a saved slot index against a different game build.
+    local old = {info = {session_id = 'buff-old-slots', game_version = 'different-build'}, datasources = archive.datasources}
+    datasets.prepare_session(old); reports.prepare_session(old)
+    local old_pivot = generate_report(old, template, false)
+    assert(old_pivot.child_rows.Unknown.child_columns.id.values[label] == '7')
 end
 
 local attack_template = stock_report('mloc_attack_report', 'attacks')
