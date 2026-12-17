@@ -343,9 +343,9 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                     coroutine:yield()
                 end
 
-                local source_column_table = source_columns_table and source_columns_table[v.name]
-                local value = source_column_table and source_column_table.values and source_column_table.values[measure_index] or 0
-                table.insert(output_table, value)
+                local column = source_columns_table[v.name]
+                local value = column and column.values and column.values[measure_index]
+                table.insert(output_table, value == nil and "—" or value)
                 for k2, v2 in ipairs(source_columns_table) do
                     generate_values_structure_columns(v2, output_table, columns_array, measure_index)
                 end
@@ -510,7 +510,7 @@ report_manager.locale_fingerprint = function()
 end
 
 local function report_cache_key(revision, template, fingerprint)
-    return "pdi-audit-3:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
+    return "pdi-audit-4:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
 end
 
 report_manager.check_report_template_hash = function(session, template, fingerprint)

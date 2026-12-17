@@ -169,7 +169,7 @@ do
         assert(row.children[1].name == 'actor' and row.children[1].values[1] == expected)
     end
     assert(generate().value[2])
-    local previous_key = archive.report_template_hash_lookup[duplicate.id]:gsub('^pdi%-audit%-3:', 'pdi-audit-2:')
+    local previous_key = archive.report_template_hash_lookup[duplicate.id]:gsub('^pdi%-audit%-%d+:', 'pdi-audit-2:')
     archive.report_template_hash_lookup[duplicate.id] = previous_key
     assert(not generate().value[2] and archive.reports[duplicate.id] ~= pivot)
     for _, formula in ipairs({'Damage + 1', 'arg1["Damage"] + 1', 'arg1.Result'}) do
@@ -177,6 +177,37 @@ do
         local rejected = generate()
         assert(rejected.error and tostring(rejected.error.error):find('Ambiguous measure label', 1, true))
     end
+end
+
+do
+    local archive = session('missing-intersection', {
+        {group = 'one', attacker_name = 'first', damage = 0},
+        {group = 'two', attacker_name = 'second', damage = 0},
+    }, {})
+    local template = {id = 'missing-intersection', dataset_name = 'pivot', columns = {'group'}, rows = {'attacker_name'},
+        values = {
+            {type = 'sum', label = 'Damage', field_name = 'damage', format = 'number', visible = true},
+            {type = 'calculated_field', label = 'Ratio', function_string = 'Damage / 10', format = 'percentage', visible = true},
+        },
+    }
+    local function generate()
+        local generated = fixture.observe(reports.generate_report(archive, template, false))
+        pump(generated)
+        assert(not generated.error)
+        return generated.value
+    end
+    local pivot = generate()[1]
+    for i, zero in ipairs({'0', '0.0%'}) do
+        local row = pivot.values_as_rows[i]
+        assert(row.values[1] == zero and row.values[2] == zero)
+        local first, second = row.children[1], row.children[2]
+        assert(first.name == 'first' and first.values[1] == zero and first.values[2] == '—')
+        assert(second.name == 'second' and second.values[1] == '—' and second.values[2] == zero)
+    end
+    local cache_keys = archive.report_template_hash_lookup
+    cache_keys[template.id] = cache_keys[template.id]:gsub('^pdi%-audit%-4:', 'pdi-audit-3:')
+    local rebuilt = generate()
+    assert(not rebuilt[2] and rebuilt[1] ~= pivot and generate()[2])
 end
 
 local invalid = utilities.safe_clone(report); invalid.id = 'invalid'; invalid.filters = {'health_damage >'}
