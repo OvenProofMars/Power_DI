@@ -210,7 +210,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
     end
 
     PDI.debug("generate_pivot_table_report_coroutine", "group data start")
-    for _, item in ipairs(dataset) do
+    for _, item in pairs(dataset) do
         if PDI.coroutine_manager.must_yield() then
             coroutine:yield()
             if not current() then return end
@@ -542,7 +542,7 @@ report_manager.locale_fingerprint = function()
 end
 
 local function report_cache_key(revision, template, fingerprint)
-    return "pdi-audit-5:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
+    return "pdi-audit-6:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
 end
 
 report_manager.check_report_template_hash = function(session, template, fingerprint)

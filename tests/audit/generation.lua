@@ -232,6 +232,30 @@ do
     end
 end
 
+do
+    local first = {group = 'one', attacker_name = 'actor', damage = 10}
+    local second = {group = 'one', attacker_name = 'actor', damage = 1}
+    local template = {id = 'keyed-pivot', dataset_name = 'pivot', columns = {'group'}, rows = {'attacker_name'},
+        values = {{type = 'sum', label = 'Damage', field_name = 'damage', visible = true}},
+    }
+    for _, events in ipairs({{['event-a'] = first, ['event-b'] = second}, {[1] = first, [5] = second}}) do
+        local archive = session('keyed-pivot', events, {})
+        local function generate()
+            local result = fixture.observe(reports.generate_report(archive, template, false))
+            pump(result)
+            assert(not result.error)
+            return result.value
+        end
+        local initial = generate()
+        local measure = initial[1].values_as_rows[1]
+        assert(measure.values[1] == 11 and measure.children[1].name == 'actor' and measure.children[1].values[1] == 11)
+        local keys = archive.report_template_hash_lookup
+        keys[template.id] = keys[template.id]:gsub('^pdi%-audit%-6:', 'pdi-audit-5:')
+        local rebuilt = generate()
+        assert(not rebuilt[2] and rebuilt[1] ~= initial[1] and generate()[2])
+    end
+end
+
 local invalid = utilities.safe_clone(report); invalid.id = 'invalid'; invalid.filters = {'health_damage >'}
 local rejected = fixture.observe(reports.generate_report(s, invalid, false)); pump(rejected)
 assert(rejected.error and not s.reports.invalid)
