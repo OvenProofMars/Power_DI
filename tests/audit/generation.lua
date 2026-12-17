@@ -129,22 +129,56 @@ local report = {id = 'r', dataset_name = 'pivot', columns = {'group'}, rows = {}
         {type = 'calculated_field', label = 'negative', function_string = '-1/0', format = 'percentage'},
         {type = 'calculated_field', label = 'nan', function_string = '0/0', format = 'percentage'}}}
 local result = fixture.observe(reports.generate_report(s, report, false)); pump(result)
-assert(not result.error and result.value[1].data.child_columns.one.values['Total damage'] == 12)
+assert(not result.error and result.value[1].data.child_columns.one.values[1] == 12)
 assert(not result.value[1].data.child_columns.two)
-assert(result.value[1].data.child_columns.one.values.ratio == '0.0%')
-assert(result.value[1].data.child_columns.one.values.negative == '0.0%')
-assert(result.value[1].data.child_columns.one.values.nan == '0.0%')
+assert(result.value[1].data.child_columns.one.values[2] == '0.0%')
+assert(result.value[1].data.child_columns.one.values[3] == '0.0%')
+assert(result.value[1].data.child_columns.one.values[4] == '0.0%')
 local cached = fixture.observe(reports.generate_report(s, report, false)); pump(cached); assert(cached.value[2])
 s.datasources.A[1].health_damage = 20
 local refreshed = fixture.observe(datasets.generate_dataset(s, pivot_data, true)); pump(refreshed)
 local stale_report = fixture.observe(reports.generate_report(s, report, false)); pump(stale_report)
-assert(not stale_report.value[2] and stale_report.value[1].data.child_columns.one.values['Total damage'] == 20)
+assert(not stale_report.value[2] and stale_report.value[1].data.child_columns.one.values[1] == 20)
 s.dataset_template_hash_lookup.pivot = pivot_data.hash
 s.report_template_hash_lookup.r = utilities.hash(report)
 local legacy_cache = fixture.observe(reports.generate_report(s, report, false)); pump(legacy_cache)
 assert(not legacy_cache.value[2])
 local current_cache = fixture.observe(reports.generate_report(s, report, false)); pump(current_cache)
 assert(current_cache.value[2])
+
+do
+    local archive = session('duplicate-labels', {{health_damage = 10, damage = 1, attacker_name = 'actor', group = 'one'}}, {})
+    local duplicate = {id = 'duplicate-labels', dataset_name = 'pivot', columns = {'group'}, rows = {'attacker_name'},
+        values = {
+            {type = 'sum', label = 'Damage', field_name = 'health_damage', format = 'number', visible = true},
+            {type = 'sum', label = 'Damage', field_name = 'damage', visible = true},
+            {type = 'calculated_field', label = 'Result', function_string = '2', format = 'number', visible = true},
+            {type = 'calculated_field', label = 'Result', function_string = '0.5', format = 'percentage', visible = true},
+        },
+    }
+    local function generate()
+        local generated = fixture.observe(reports.generate_report(archive, duplicate, false))
+        pump(generated)
+        return generated
+    end
+    local generated = generate()
+    local pivot = assert(generated.value)[1]
+    for i, expected in ipairs({'10', 1, '2', '50.0%'}) do
+        local row = pivot.values_as_rows[i]
+        assert(row.name == duplicate.values[i].label and row.values[1] == expected)
+        assert(row.children[1].name == 'actor' and row.children[1].values[1] == expected)
+    end
+    assert(generate().value[2])
+    local previous_key = archive.report_template_hash_lookup[duplicate.id]:gsub('^pdi%-audit%-3:', 'pdi-audit-2:')
+    archive.report_template_hash_lookup[duplicate.id] = previous_key
+    assert(not generate().value[2] and archive.reports[duplicate.id] ~= pivot)
+    for _, formula in ipairs({'Damage + 1', 'arg1["Damage"] + 1', 'arg1.Result'}) do
+        duplicate.values[4].function_string = formula
+        local rejected = generate()
+        assert(rejected.error and tostring(rejected.error.error):find('Ambiguous measure label', 1, true))
+    end
+end
+
 local invalid = utilities.safe_clone(report); invalid.id = 'invalid'; invalid.filters = {'health_damage >'}
 local rejected = fixture.observe(reports.generate_report(s, invalid, false)); pump(rejected)
 assert(rejected.error and not s.reports.invalid)
@@ -563,16 +597,15 @@ do
     datasets.prepare_session(archive); reports.prepare_session(archive)
     local template = stock_report('mloc_player_buffs_report', 'buff-slots')
     template.rows = {'source_item_name'}
-    local label = template.values[1].label
     local pivot = generate_report(archive, template, false)
     local rows = archive.datasets[template.dataset_name]
     for i, item in ipairs({'First curio', 'Second curio', 'First curio', 'Unknown', 'Unknown', 'Unknown', 'Unknown'}) do
         assert(rows[i].source_item_name == item, 'buff source at row '..i)
     end
-    assert(pivot.child_columns.id.values[label] == '7')
-    assert(pivot.child_rows['First curio'].child_columns.id.values[label] == '2')
-    assert(pivot.child_rows['Second curio'].child_columns.id.values[label] == '1')
-    assert(pivot.child_rows.Unknown.child_columns.id.values[label] == '4')
+    assert(pivot.child_columns.id.values[1] == '7')
+    assert(pivot.child_rows['First curio'].child_columns.id.values[1] == '2')
+    assert(pivot.child_rows['Second curio'].child_columns.id.values[1] == '1')
+    assert(pivot.child_rows.Unknown.child_columns.id.values[1] == '4')
     assert(events[1].optional_item_slot_id == 2 and events[2].optional_item_slot_id == 3)
     generate_report(archive, template, true)
 
@@ -580,7 +613,7 @@ do
     local old = {info = {session_id = 'buff-old-slots', game_version = 'different-build'}, datasources = archive.datasources}
     datasets.prepare_session(old); reports.prepare_session(old)
     local old_pivot = generate_report(old, template, false)
-    assert(old_pivot.child_rows.Unknown.child_columns.id.values[label] == '7')
+    assert(old_pivot.child_rows.Unknown.child_columns.id.values[1] == '7')
 end
 
 do
@@ -601,7 +634,6 @@ do
     datasets.prepare_session(archive); reports.prepare_session(archive)
     local template = stock_report('mloc_player_buffs_report', 'buff-identity')
     template.rows = {'template_name', 'parent_template_name'}
-    local label = template.values[1].label
     local initial = generate_report(archive, template, false)
     local rows = archive.datasets[template.dataset_name]
     assert(rows[1].template_name == 'known_buff' and rows[1].parent_template_name == 'child_buff')
@@ -610,7 +642,7 @@ do
     assert(rows[3].template_name == 'retired_buff' and rows[3].parent_template_name == 'retired_parent'
         and not rows[3].buff_category and not rows[3].parent_buff_category)
     assert(rows[4].template_name == 'Unknown' and not rows[4].parent_template_name)
-    assert(initial.child_columns.id.values[label] == '4')
+    assert(initial.child_columns.id.values[1] == '4')
     generate_report(archive, template, true)
 
     -- The same archive must not reuse a cache generated with another build's lookup.
@@ -621,8 +653,8 @@ do
         and rebuilt[1].source_name == 'Unknown')
     assert(rebuilt[2].template_name == 'child_buff' and rebuilt[2].parent_template_name == 'known_buff')
     assert(rebuilt[3].template_name == 'retired_buff' and rebuilt[3].parent_template_name == 'retired_parent')
-    assert(pivot.child_columns.id.values[label] == '4' and pivot.child_rows.Unknown.child_columns.id.values[label] == '2')
-    assert(pivot.child_rows.retired_buff.child_rows.retired_parent.child_columns.id.values[label] == '1')
+    assert(pivot.child_columns.id.values[1] == '4' and pivot.child_rows.Unknown.child_columns.id.values[1] == '2')
+    assert(pivot.child_rows.retired_buff.child_rows.retired_parent.child_columns.id.values[1] == '1')
     assert(events[1].buff_template_id == 1 and events[2].buff_template_name == 'child_buff'
         and not rebuilt[2].buff_template_name and not rebuilt[2].parent_buff_template_name)
     generate_report(archive, template, true)
@@ -646,7 +678,6 @@ do
     sources.add_datasources(archive)
     datasets.prepare_session(archive); reports.prepare_session(archive)
     local template = stock_report('mloc_player_buffs_report', 'buff-talent')
-    local label = template.values[1].label
     local pivot = generate_report(archive, template, false)
     local rows = archive.datasets[template.dataset_name]
     for i, expected in ipairs({'Recorded talent', 'Recorded talent', 'perk', 'perk',
@@ -654,15 +685,15 @@ do
         assert(rows[i].source_name == expected, 'buff talent source at row '..i)
     end
     assert(rows[1].source_category == 'Talent' and rows[1].source_icon == 'recorded_icon')
-    assert(pivot.child_columns.id.values[label] == '7')
-    assert(pivot.child_rows.Talent.child_rows['Recorded talent'].child_columns.id.values[label] == '2')
+    assert(pivot.child_columns.id.values[1] == '7')
+    assert(pivot.child_rows.Talent.child_rows['Recorded talent'].child_columns.id.values[1] == '2')
 
     APPLICATION_SETTINGS.game_version = 'different-build'
     pivot = generate_report(archive, template, false)
     rows = archive.datasets[template.dataset_name]
     assert(rows[1].source_category == 'Talent' and rows[1].source_name == 'Unknown')
-    assert(rows[2].source_name == 'Recorded talent' and pivot.child_columns.id.values[label] == '7')
-    assert(pivot.child_rows.Talent.child_rows.Unknown.child_columns.id.values[label] == '2')
+    assert(rows[2].source_name == 'Recorded talent' and pivot.child_columns.id.values[1] == '7')
+    assert(pivot.child_rows.Talent.child_rows.Unknown.child_columns.id.values[1] == '2')
     APPLICATION_SETTINGS.game_version = version
 end
 
@@ -676,16 +707,16 @@ local function melee_rows(report_data)
 end
 
 local function rager_damage(rows)
-    return rows.mloc_elite.child_rows.mloc_rager.child_columns.id.values.mloc_damage
+    return rows.mloc_elite.child_rows.mloc_rager.child_columns.id.values[1]
 end
 
 local initial_attacks = melee_rows(generate_report(enriched, attack_template, false))
 assert(rager_damage(initial_attacks) == '7' and not initial_attacks.mloc_specialist)
 local initial_tags = generate_report(enriched, tag_template, false)
-assert(initial_tags.child_columns.id.values.mloc_total_tags == '1')
+assert(initial_tags.child_columns.id.values[1] == '1')
 assert(enriched.datasets[tag_template.dataset_name][1].target_name == 'frontier bile spitter')
 local initial_blocks = generate_report(enriched, block_template, false)
-assert(initial_blocks.child_columns.id.values.mloc_blocked_attacks == '1')
+assert(initial_blocks.child_columns.id.values[1] == '1')
 assert(enriched.datasets[block_template.dataset_name][1].enemy_name == 'frontier_bile_spitter')
 for _, template in ipairs(stock_templates) do generate_report(enriched, template, true) end
 generate_report(s, report, true)
@@ -693,9 +724,8 @@ generate_report(s, report, true)
 do
     local buff_report = stock_report('mloc_player_buffs_report', 'buff-item-refresh')
     buff_report.rows = {'source_name'}
-    local label = buff_report.values[1].label
     local before = generate_report(enriched, buff_report, false)
-    assert(before.child_rows.perk.child_columns.id.values[label] == '1')
+    assert(before.child_rows.perk.child_columns.id.values[1] == '1')
     generate_report(enriched, buff_report, true)
 
     cached_items = utilities.safe_clone(items)
@@ -703,8 +733,8 @@ do
     item_version = 'updated'
     pdi.lookup_manager.add_master_item_lookup_table()
     local after = generate_report(enriched, buff_report, false)
-    assert(not after.child_rows.perk and after.child_rows['Updated perk'].child_columns.id.values[label] == '1')
-    assert(after.child_columns.id.values[label] == before.child_columns.id.values[label])
+    assert(not after.child_rows.perk and after.child_rows['Updated perk'].child_columns.id.values[1] == '1')
+    assert(after.child_columns.id.values[1] == before.child_columns.id.values[1])
     generate_report(enriched, buff_report, true)
     generate_report(enriched, tag_template, true)
     generate_report(enriched, attack_template, true)
@@ -723,7 +753,7 @@ start_lookups(updated_breeds)
 
 local attacks = melee_rows(generate_report(enriched, attack_template, false))
 local spitter_hits = attacks.mloc_specialist.child_rows.loc_breed_fixture_spitter.child_columns.id.values
-assert(spitter_hits.mloc_damage == '25' and spitter_hits.mloc_kills == '1' and rager_damage(attacks) == '7')
+assert(spitter_hits[1] == '25' and spitter_hits[2] == '1' and rager_damage(attacks) == '7')
 local defender = enriched.datasets[attack_template.dataset_name][2]
 assert(defender.defender_attack_type == 'loc_contract_task_weapon_type_ranged'
     and defender.defender_faction == 'loc_contract_task_enemy_type_cultist'
@@ -737,9 +767,9 @@ local function spitter_values(report_data)
 end
 
 local tags = generate_report(enriched, tag_template, false)
-assert(tags.child_columns.id.values.mloc_total_tags == '1')
-assert(spitter_values(tags.child_rows.enemy).mloc_total_tags == '1')
-assert(spitter_values(generate_report(enriched, block_template, false)).mloc_blocked_attacks == '1')
+assert(tags.child_columns.id.values[1] == '1')
+assert(spitter_values(tags.child_rows.enemy)[1] == '1')
+assert(spitter_values(generate_report(enriched, block_template, false))[1] == '1')
 generate_report(s, report, true)
 
 start_lookups(utilities.safe_clone(updated_breeds))
@@ -777,13 +807,14 @@ do
             field_name = spec[1], label = spec[2], type = 'sum', visible = true, format = 'number',
         }
     end
+    local reported_index, confirmed_index, fallback_index = #detailed_attack.values - 2, #detailed_attack.values - 1, #detailed_attack.values
     local lethal = hits(50, 30, 'died', 'p')
     lethal.attacked_unit_damage_taken, lethal.is_critical_strike, lethal.hit_weakspot = 120, true, true
     local health_case = damage_archive('hp', {lethal})
     health_case.datasources.UnitSpawnerManager.p = nil
     local pivot = render(health_case, attack_template)
     local total = pivot.data.child_columns.id.values
-    assert(total.mloc_damage == '30' and total.mloc_kills == '1')
+    assert(total[1] == '30' and total[2] == '1')
     local labels = {'mloc_damage', 'mloc_kills', 'mloc_crit_percent', 'mloc_weakspot_percent'}
     assert(#pivot.values_as_rows == #labels)
     for i, expected in ipairs({'30', '1', '100.0%', '100.0%'}) do
@@ -822,12 +853,12 @@ do
     health_case.datasources.PlayerProfiles.anonymous = {name = 'No character ID'}
     pivot = render(health_case, detailed_attack)
     total = pivot.data.child_columns.id.values
-    assert(#pivot.columns == 1 and total[reported] == '50' and total[hp] == '—' and total.mloc_kills == '2')
-    assert(total.mloc_damage == '50' and total.mloc_reported_only_kills == '1')
-    assert(total.mloc_crit_percent == '100.0%' and total.mloc_weakspot_percent == '100.0%')
+    assert(#pivot.columns == 1 and total[reported_index] == '50' and total[confirmed_index] == '—' and total[2] == '2')
+    assert(total[1] == '50' and total[fallback_index] == '1')
+    assert(total[6] == '100.0%' and total[7] == '100.0%')
     local branches = pivot.data.child_rows[MELEE].child_rows
-    assert(branches[unknown].child_columns.id.values[hp] == '—')
-    assert(branches.mloc_elite.child_columns.id.values[hp] == '0')
+    assert(branches[unknown].child_columns.id.values[confirmed_index] == '—')
+    assert(branches.mloc_elite.child_columns.id.values[confirmed_index] == '0')
 
     local client_hits, wounds, expected = {}, {}, {}
     local function expect(row, amount, source)
@@ -854,9 +885,9 @@ do
     mixed.datasources.ClientAttackWounds = wounds
     pivot = render(mixed, detailed_attack)
     total = pivot.data.child_columns.id.values
-    assert(total[reported] == '100' and total[hp] == '—' and total.mloc_kills == '2'
-        and total.mloc_crit_percent == '50.0%' and total.mloc_weakspot_percent == '0.0%')
-    assert(total.mloc_damage == '60' and total.mloc_reported_only_kills == '0')
+    assert(total[reported_index] == '100' and total[confirmed_index] == '—' and total[2] == '2'
+        and total[6] == '50.0%' and total[7] == '0.0%')
+    assert(total[1] == '60' and total[fallback_index] == '0')
     local expanded = pivot.values_as_rows[1]
     assert(expanded.name == 'mloc_damage'
         and expanded.children[1].children[1].children[1].values[1] == '60')
@@ -941,20 +972,20 @@ do
         {taken = 70, result = 'damaged'},
         {taken = 70, confirmed = 0, amount = 0, source = 'confirmed'},
     })
-    assert(old_totals.mloc_damage == '330' and old_totals[reported] == '400'
-        and old_totals[hp] == '—' and old_totals.mloc_reported_only_kills == '5')
+    assert(old_totals[1] == '330' and old_totals[reported_index] == '400'
+        and old_totals[confirmed_index] == '—' and old_totals[fallback_index] == '5')
     for patch = 16, 21 do
         local version = '1.1.' .. patch
         local totals = snapshot_archive(version, version, {{taken = 70, amount = 30, source = 'legacy_snapshot'}})
-        assert(totals.mloc_damage == '30' and totals[reported] == '50' and totals[hp] == '—')
+        assert(totals[1] == '30' and totals[reported_index] == '50' and totals[confirmed_index] == '—')
     end
     local local_totals = snapshot_archive('local', '1.2.0', {
         {taken = 120, amount = 30, source = 'legacy_snapshot'},
         {taken = 70}, {taken = 150},
     })
-    assert(local_totals.mloc_damage == '130' and local_totals[hp] == '—')
+    assert(local_totals[1] == '130' and local_totals[confirmed_index] == '—')
     local current_totals = snapshot_archive('new-match', '1.2.1', {{taken = 70}})
-    assert(current_totals.mloc_damage == '50' and current_totals.mloc_reported_only_kills == '1')
+    assert(current_totals[1] == '50' and current_totals[fallback_index] == '1')
 
     local defense = stock_report('mloc_defense_report', 'defense')
     local fall, enemy, no_breed = hits(12, 12, 'damaged', nil, 'p'), hits(8, 8, 'damaged', 'rager', 'p'),
@@ -963,13 +994,13 @@ do
     defense_case.datasources.UnitSpawnerManager.unclassified = {unit_name = 'unknown_breed'}
     pivot = render(defense_case, defense)
     total = pivot.data.child_columns.id.values
-    assert(total[reported] == '25' and total[hp] == '25')
+    assert(total[1] == '25' and total[2] == '25')
     fall.actual_health_damage = nil
     pivot = render(defense_case, defense)
     total = pivot.data.child_columns.id.values
-    assert(total[reported] == '25' and total[hp] == '—')
-    assert(pivot.data.child_rows[unknown].child_columns.id.values[hp] == '—')
-    assert(pivot.data.child_rows.mloc_elite.child_columns.id.values[hp] == '8')
+    assert(total[1] == '25' and total[2] == '—')
+    assert(pivot.data.child_rows[unknown].child_columns.id.values[2] == '—')
+    assert(pivot.data.child_rows.mloc_elite.child_columns.id.values[2] == '8')
 
     local custom = utilities.safe_clone(defense)
     custom.id = 'custom-defense'
@@ -982,7 +1013,7 @@ do
     }
     pivot = render(defense_case, custom)
     total = pivot.data.child_columns.id.values
-    assert(total.confirmed == '—' and total.bare == '—' and total.indexed == '—' and total.conditional == 2)
+    assert(total[2] == '—' and total[3] == '—' and total[4] == '—' and total[5] == 2)
     assert(pivot.values_as_rows[3].values[1] == '—' and pivot.values_as_rows[4].values[1] == '—')
     custom.values[5].function_string = 'reported + absent'
     local bad_formula = fixture.observe(reports.generate_report(defense_case, custom, true))
@@ -1008,9 +1039,8 @@ do
     archive.datasources.PlayerProfiles.ally = {character_id = 'ally-id', name = 'Ally'}
     local template = stock_report('mloc_player_shots_blocked_report', 'body-blocked-shots')
     local data = generate_report(archive, template, false)
-    local label = template.values[1].label
-    assert(table.size(data.child_columns) == 1 and data.child_columns['ally-id'].values[label] == '1')
-    assert(data.child_rows.Player.child_columns['ally-id'].values[label] == '1')
+    assert(table.size(data.child_columns) == 1 and data.child_columns['ally-id'].values[1] == '1')
+    assert(data.child_rows.Player.child_columns['ally-id'].values[1] == '1')
 end
 
 do
@@ -1130,7 +1160,7 @@ do
         {player_unit_uuid = 'p', charge_delta = 1, ability_type = 'combat_ability'},
     }
     local pivot = generate_report(archive, ability_template, false)
-    assert(pivot.child_columns.id.values.mloc_player_abilities == '1')
+    assert(pivot.child_columns.id.values[1] == '1')
     local events = archive.datasets[ability_template.dataset_name]
     assert(events[1].event_type == 'mloc_ability_charge_used' and events[2].event_type == 'mloc_ability_charge_gained')
 
@@ -1152,9 +1182,8 @@ do
     end
     local custom = utilities.safe_clone(ability_template)
     custom.id, custom.filters = 'localized-custom', {'event_type = "Charge used"'}
-    local key = ability_template.values[1].label
     local initial = calls(ability_template)
-    assert(not initial[2] and initial[1].data.child_columns.id.values[key] == '1')
+    assert(not initial[2] and initial[1].data.child_columns.id.values[1] == '1')
     assert(calls(ability_template)[2] and calls(custom)[1].data.child_columns.id)
     assert(archive.datasets[ability_template.dataset_name] == events)
     local combat = damage_archive('locale-combat', {
@@ -1167,10 +1196,10 @@ do
         local attack = calls(attack_template, false, combat)
         local defended = calls(defense, false, combat)
         local values = attack[1].data.child_columns.id.values
-        assert(not attack[2] and values.mloc_damage == '30')
+        assert(not attack[2] and values[1] == '30')
         assert(attack[1].values_as_rows[1].name == 'mloc_damage'
             and attack[1].values_as_rows[2].name == 'mloc_kills' and #attack[1].values_as_rows == 4)
-        assert(not defended[2] and defended[1].data.child_columns.id.values.mloc_reported_damage == '12')
+        assert(not defended[2] and defended[1].data.child_columns.id.values[1] == '12')
     end
     combat_values()
     local warm_combat = combat.datasets[attack_template.dataset_name]
@@ -1178,7 +1207,7 @@ do
         dmf_language = language -- No corresponding engine settings change.
         local translated = calls(ability_template)
         assert(not translated[2] and translated.locale_fingerprint ~= initial.locale_fingerprint)
-        assert(translated[1].data.child_columns.id.values[key] == '1')
+        assert(translated[1].data.child_columns.id.values[1] == '1')
         assert(not calls(custom)[1].data.child_columns)
         assert(archive.datasets[ability_template.dataset_name] == events and calls(ability_template)[2])
         combat_values()
@@ -1198,7 +1227,7 @@ do
     assert(not calls(ability_template)[2] and archive.datasets[ability_template.dataset_name] == events)
     local forced = calls(ability_template, true)
     assert(not forced[2] and not archive.report_template_hash_lookup[ability_template.id]
-        and forced[1].data.child_columns.id.values[key] == '1')
+        and forced[1].data.child_columns.id.values[1] == '1')
     calls(ability_template)
 
     custom.id = 'locale-while-filtering'

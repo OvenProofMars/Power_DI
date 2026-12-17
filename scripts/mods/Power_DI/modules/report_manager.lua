@@ -82,47 +82,40 @@ local function generate_filter_function(template)
 end
 
 local function generate_calculated_field_functions(template)
-    local fields, functions = {}, {}
-    for _, value in ipairs(template.values) do
-        if value.type ~= "calculated_field" then fields[value.label] = true end
+    local fields, positions, functions = {}, {}, {}
+    for index, value in ipairs(template.values) do
+        local label = value.label
+        positions[label] = positions[label] == nil and index or false
+        if value.type ~= "calculated_field" or positions[label] == false then fields[label] = true end
     end
-    for _, value in ipairs(template.values) do
+    for index, value in ipairs(template.values) do
         if value.type == "calculated_field" then
-            functions[value.label] = compile_expression(value.function_string, fields, false, value.label)
+            functions[#functions + 1] = {
+                index = index,
+                evaluate = compile_expression(value.function_string, fields, false, value.label),
+            }
         end
     end
-    return functions
+    return functions, positions
 end
 
 --Generate the functions that get used to format the final values--
-local function generate_field_format_functions (template)
-    PDI.debug("generate_field_format_functions", "start")
+local formatters = {
+    number = function(value)
+        return tostring(math.floor(value)):reverse():gsub("(%d%d%d)", "%1,"):gsub(",(%-?)$", "%1"):reverse()
+    end,
+    percentage = function(value)
+        if value ~= value or value == math.huge or value == -math.huge then value = 0 end
+        return string.format("%.1f%%", value * 100)
+    end,
+}
 
-    local field_format_functions = {}
-    --local registered_dataset = PDI.dataset_manager.get_dataset_template(template.dataset_name)
-    local value_templates = template.values
-
-    for _, value_template in ipairs(value_templates) do
-        if value_template.format == "number" then
-            local function number_format(input)
-               local value = input[value_template.label]
-               return tostring(math.floor(value)):reverse():gsub("(%d%d%d)","%1,"):gsub(",(%-?)$","%1"):reverse()
-            end
-            field_format_functions[value_template.label] = number_format
-        elseif value_template.format == "percentage" then
-            local function percent_format(input)
-                local value = input[value_template.label]
-                if value ~= value or value == math.huge or value == -math.huge then value = 0 end
-                local output = string.format("%.1f", value * 100)
-                output = output.."%"
-                
-                return output
-            end
-            field_format_functions[value_template.label] = percent_format
-        end
+local function generate_field_format_functions(template)
+    local fields = {}
+    for index, measure in ipairs(template.values) do
+        fields[index] = formatters[measure.format]
     end
-    PDI.debug("generate_field_format_functions", "end")
-    return field_format_functions
+    return fields
 end
 
 local unknown_actor_fields = {
@@ -136,8 +129,7 @@ local function accumulate(column, measures, item, combat)
         values = {}
         column.values = values
     end
-    for _, measure in ipairs(measures) do
-        local label = measure.label
+    for index, measure in ipairs(measures) do
         if measure.type == "sum" then
             local operand = item[measure.field_name]
             if combat and measure.field_name == "health_damage" and operand == nil then
@@ -146,12 +138,12 @@ local function accumulate(column, measures, item, combat)
                     unavailable = {}
                     column.unavailable = unavailable
                 end
-                unavailable[label] = true
+                unavailable[index] = true
             else
-                values[label] = (values[label] or 0) + (operand or 0)
+                values[index] = (values[index] or 0) + (operand or 0)
             end
         elseif measure.type == "count" then
-            values[label] = (values[label] or 0) + 1
+            values[index] = (values[index] or 0) + 1
         end
     end
 end
@@ -225,45 +217,45 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
     end
     PDI.debug("generate_pivot_table_report_coroutine", "group data end")
 
-    local calculated_fields = generate_calculated_field_functions(template)
+    local calculated_fields, positions = generate_calculated_field_functions(template)
     local format_fields = generate_field_format_functions(template)
     local missing, operands
-    local indexed_values
     local function read_operand(_, label)
-        if missing[label] then error(unavailable_operand, 0) end
-        return operands[label]
+        local index = positions[label]
+        if index == false then
+            error(("Ambiguous measure label %q in calculated field; rename the duplicate measures."):format(label), 0)
+        end
+        if missing and missing[index] then error(unavailable_operand, 0) end
+        return operands[index]
     end
+    local input = #calculated_fields > 0 and setmetatable({}, {__index = read_operand})
 
     local function finish_cell(column)
         local values, unavailable = column.values, column.unavailable
-        local input = values
-        if unavailable and next(calculated_fields) then
-            missing, operands = unavailable, values
-            indexed_values = indexed_values or setmetatable({}, {__index = read_operand})
-            input = indexed_values
-        end
-        for label, fn in pairs(calculated_fields) do
+        missing, operands = unavailable, values
+        for _, field in ipairs(calculated_fields) do
+            local index, fn = field.index, field.evaluate
             local value
             if unavailable then
                 local ok, result = pcall(fn, input)
                 if ok then
                     value = result
                 elseif result == unavailable_operand then
-                    unavailable[label] = true
+                    unavailable[index] = true
                 else
                     error(result, 0)
                 end
             else
-                value = fn(values)
+                value = fn(input)
             end
             if value ~= value or value == math.huge or value == -math.huge then value = 0 end
-            values[label] = value
+            values[index] = value
         end
-        for label, format in pairs(format_fields) do
-            if not unavailable or not unavailable[label] then values[label] = format(values) end
+        for index, format in pairs(format_fields) do
+            if not unavailable or not unavailable[index] then values[index] = format(values[index]) end
         end
         if unavailable then
-            for label in pairs(unavailable) do values[label] = "—" end
+            for index in pairs(unavailable) do values[index] = "—" end
             column.unavailable = nil
         end
     end
@@ -341,7 +333,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
     generate_columns_structure(report_output.data, report_output.columns)
     PDI.debug("generate_pivot_table_report_coroutine", "column structure end")
 
-    local function generate_values_structure_columns(source_table, output_table, columns_array, value_name)
+    local function generate_values_structure_columns(source_table, output_table, columns_array, measure_index)
         
         local source_columns_table = source_table.child_columns
         if source_columns_table then
@@ -352,47 +344,37 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                 end
 
                 local source_column_table = source_columns_table and source_columns_table[v.name]
-                local value = source_column_table and source_column_table.values and source_column_table.values[value_name] or 0
+                local value = source_column_table and source_column_table.values and source_column_table.values[measure_index] or 0
                 table.insert(output_table, value)
                 for k2, v2 in ipairs(source_columns_table) do
-                    generate_values_structure_columns(v2, output_table, columns_array, value_name)
+                    generate_values_structure_columns(v2, output_table, columns_array, measure_index)
                 end
             end
         end
     end
-    local function generate_values_structure(source_table, indexed_array, indexed_columns_array, value_name)
+    local function generate_values_structure(source_table, indexed_array, indexed_columns_array, measure_index)
 
         indexed_array.values = {}
         local values_array = indexed_array.values
 
-        generate_values_structure_columns(source_table, values_array, indexed_columns_array, value_name)
+        generate_values_structure_columns(source_table, values_array, indexed_columns_array, measure_index)
         
         local indexed_child_rows = indexed_array.children
         if indexed_child_rows then
             for _, indexed_child_row in pairs(indexed_child_rows) do
                 local source_child_row = source_table.child_rows[indexed_child_row.name]
-                generate_values_structure(source_child_row, indexed_child_row, indexed_columns_array, value_name)
+                generate_values_structure(source_child_row, indexed_child_row, indexed_columns_array, measure_index)
             end
         end
     end
 
-    local visible_fields = {}
-
-    for _, value_template in ipairs(template.values) do
-        if value_template.visible then
-            table.insert(visible_fields, value_template.label)
-        end
-    end
-
     PDI.debug("generate_pivot_table_report_coroutine", "values structure start")
-    for _, field_name in ipairs(visible_fields) do
-        local output_table = report_output.values_as_rows
-        local index = #output_table+1
-        output_table[index] = {}
-        output_table = output_table[index]
-        output_table.name = field_name
-        output_table.children = table.clone(report_output.rows)
-        generate_values_structure(report_output.data, output_table, report_output.columns, field_name)
+    for index, measure in ipairs(template.values) do
+        if measure.visible then
+            local row = {name = measure.label, children = table.clone(report_output.rows)}
+            report_output.values_as_rows[#report_output.values_as_rows + 1] = row
+            generate_values_structure(report_output.data, row, report_output.columns, index)
+        end
     end
     PDI.debug("generate_pivot_table_report_coroutine", "values structure end")
     PDI.debug("generate_pivot_table_report_coroutine", "end")
@@ -528,7 +510,7 @@ report_manager.locale_fingerprint = function()
 end
 
 local function report_cache_key(revision, template, fingerprint)
-    return "pdi-audit-2:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
+    return "pdi-audit-3:" .. revision .. ":" .. PDI.utilities.hash(template) .. ":" .. fingerprint
 end
 
 report_manager.check_report_template_hash = function(session, template, fingerprint)
