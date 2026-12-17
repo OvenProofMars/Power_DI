@@ -221,7 +221,9 @@ return function(t)
     language = 'en'
     pending:resolve(held)
     pump()
-    assert(not total(locale_view) and not disk.active.locale_archive)
+    local session_widgets = engine.draw(locale_view)
+    assert(session_widgets.sessions_tab and not session_widgets.columns_frame and not disk.active.locale_archive)
+    assert(not session_widgets.create_report and not session_widgets.r, 'replaced Reports widgets leaked into Sessions')
     close(locale_view)
 
     -- An in-flight report does not come back after the view is destroyed.
@@ -234,6 +236,35 @@ return function(t)
     pending_dataset:resolve(true)
     pump()
     assert(engine.renderer_count == 0 and not disk.active['same_object'])
+
+    -- Enter Edit after report generation settles, but before its result is delivered.
+    set_rows(live_source, 11)
+    local edit_delivery = Promise:new()
+    local edit_result
+    reports.generate_report = function(...)
+        return generate(...):next(function(result)
+            edit_result = result
+            return edit_delivery
+        end)
+    end
+    local editing = open()
+    resolve('same-object')
+    assert(edit_result and edit_result[1] and not total(editing))
+    engine.click('report_edit')
+    editing:update(0, 0)
+    assert(engine.draw(editing).name_input)
+    edit_delivery:resolve(edit_result)
+    pump()
+    local edit_widgets = engine.draw(editing)
+    assert(edit_widgets.name_input and not edit_widgets.columns_frame, 'pending pivot drew over the editor')
+
+    reports.generate_report = generate
+    engine.click('exit_button')
+    editing:update(0, 0)
+    editing:update(0, 0)
+    pump()
+    assert(total(editing) == '11' and not engine.draw(editing).name_input)
+    close(editing)
 
     Managers.localization = nil
     Managers.state.game_mode = {game_mode_name = function() return 'mission' end}

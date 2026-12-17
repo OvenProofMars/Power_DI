@@ -4571,6 +4571,7 @@ end
 ui_manager.setup_reports = function()
     local scenegraph_name = "reports"
     destroy_scenegraphs_for_transition_to(scenegraph_name)
+    destroy_scenegraph(scenegraph_name)
     edit_mode_cache = nil
 
     local function error_message_change_function(content,style)
@@ -6003,9 +6004,8 @@ ui_manager.setup_pivot_table = function(session)
 end
 --Function that sets up the edit report settings component
 ui_manager.setup_edit_report_settings = function()
-    destroy_scenegraph("reports")
-    destroy_scenegraph("report_rows_order")
-    clear_pivot()
+    local scenegraph_name = "edit_report_settings"
+    destroy_scenegraphs_for_transition_to(scenegraph_name)
 
     local edit_mode = edit_mode_cache.mode
 
@@ -6489,7 +6489,6 @@ ui_manager.setup_edit_report_settings = function()
         edit_mode_cache.selected_report_type = option_id
     end
 
-    local scenegraph_name = "edit_report_settings"
     local scenegraph = generate_scenegraph(scenegraph_name, widgets, widgets_by_name)
 
     update_font_sizes(widgets, scenegraph_name)
