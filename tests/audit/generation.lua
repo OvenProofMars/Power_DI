@@ -165,11 +165,17 @@ package.loaded['scripts/settings/buff/buff_templates'] = {
     child_buff = {name = 'child_buff', buff_category = 'talents'},
 }
 package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {
-    fixture_archetype = {fixture_talent = {buff_template_name = 'known_buff', display_name = 'joined talent'}},
+    fixture_archetype = {
+        fixture_talent = {buff_template_name = 'known_buff', display_name = 'joined talent'},
+        recorded_talent = {display_name = 'Recorded talent', icon = 'recorded_icon'},
+        shared_talent = {display_name = 'First label'},
+    },
+    other_archetype = {shared_talent = {display_name = 'Second label'}},
 }
 NetworkLookup = {
     buff_templates = {'known_buff', 'unknown_buff', 'child_buff'},
     player_inventory_slot_names = {'none', 'slot_attachment_1', 'slot_attachment_2', 'slot_attachment_3'},
+    archetype_talent_names = {'n/a', 'fixture_talent', 'recorded_talent'},
 }
 
 local MELEE = 'mloc_1_melee_weapon_damage'
@@ -615,6 +621,43 @@ do
     assert(events[1].buff_template_id == 1 and events[2].buff_template_name == 'child_buff'
         and not rebuilt[2].buff_template_name and not rebuilt[2].parent_buff_template_name)
     generate_report(archive, template, true)
+    APPLICATION_SETTINGS.game_version = version
+end
+
+do
+    local function event(id, name)
+        return {unit_uuid = 'p', event = 'add_buff', buff_template_name = 'known_buff',
+            from_talent_id = id, from_talent_name = name}
+    end
+    local events = {
+        event(3), event(2, 'recorded_talent'), event(1), event(), event(999),
+        event(2, 'retired_talent'), event(2, 'shared_talent'),
+    }
+    local version = APPLICATION_SETTINGS.game_version
+    local archive = {
+        info = {session_id = 'buff-talent', game_version = version},
+        datasources = {PlayerProfiles = enriched.datasources.PlayerProfiles, PlayerBuffExtension = events},
+    }
+    sources.add_datasources(archive)
+    datasets.prepare_session(archive); reports.prepare_session(archive)
+    local template = stock_report('mloc_player_buffs_report', 'buff-talent')
+    local label = template.values[1].label
+    local pivot = generate_report(archive, template, false)
+    local rows = archive.datasets[template.dataset_name]
+    for i, expected in ipairs({'Recorded talent', 'Recorded talent', 'perk', 'perk',
+        'Unknown', 'retired_talent', 'shared_talent'}) do
+        assert(rows[i].source_name == expected, 'buff talent source at row '..i)
+    end
+    assert(rows[1].source_category == 'Talent' and rows[1].source_icon == 'recorded_icon')
+    assert(pivot.child_columns.id.values[label] == '7')
+    assert(pivot.child_rows.Talent.child_rows['Recorded talent'].child_columns.id.values[label] == '2')
+
+    APPLICATION_SETTINGS.game_version = 'different-build'
+    pivot = generate_report(archive, template, false)
+    rows = archive.datasets[template.dataset_name]
+    assert(rows[1].source_category == 'Talent' and rows[1].source_name == 'Unknown')
+    assert(rows[2].source_name == 'Recorded talent' and pivot.child_columns.id.values[label] == '7')
+    assert(pivot.child_rows.Talent.child_rows.Unknown.child_columns.id.values[label] == '2')
     APPLICATION_SETTINGS.game_version = version
 end
 

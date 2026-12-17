@@ -442,11 +442,13 @@ local player_buffs = function(data)
     local traits = data.lookup_proxies.weapon_trait_templates
     local templates = data.lookup_proxies.BuffTemplates
     local talents = data.lookup_proxies.buff_to_talent
-    -- Numeric buff and slot IDs come from build-specific, sorted registries.
+    local talent_sources = data.lookup_proxies.talent_sources
+    -- Numeric buff, slot, and talent IDs come from build-specific registries.
     local game_version = data.session.info and data.session.info.game_version
     local same_build = game_version ~= nil and game_version == APPLICATION_SETTINGS.game_version
     local names = same_build and data.lookup_proxies.buff_templates
     local slot_names = same_build and data.lookup_proxies.player_inventory_slot_names
+    local talent_names = same_build and data.lookup_proxies.archetype_talent_names
     local function record_item(by_slot, unique, name, item)
         by_slot[name] = by_slot[name] == nil and item or false
         unique[name] = unique[name] == nil and item or false
@@ -506,33 +508,41 @@ local player_buffs = function(data)
                 v.parent_buff_category = parent.buff_category
                 v.parent_class_name, v.parent_icon = parent.class_name, parent.icon
             end
-            local items = player_items[v.unit_uuid]
-            local item = items and items.unique[name]
-            local slot_id = v.optional_item_slot_id
-            if item ~= nil and slot_id ~= nil then
-                local slot = slot_names and slot_names[slot_id]
-                if slot ~= "none" then
-                    local by_slot = items.slots[slot]
-                    -- An explicit slot rules out a guess from another slot.
-                    item = by_slot and by_slot[name] or false
+            local talent_id = v.from_talent_id
+            local talent_name = v.from_talent_name
+            local explicit_talent = talent_name ~= nil or talent_id ~= nil and talent_id ~= 1 -- 1 is "n/a".
+            local item, talent
+            if explicit_talent then
+                talent_name = talent_name or talent_names and talent_names[talent_id]
+                talent = talent_name and talent_sources[talent_name]
+            else
+                local items = player_items[v.unit_uuid]
+                item = items and items.unique[name]
+                local slot_id = v.optional_item_slot_id
+                if item ~= nil and slot_id ~= nil then
+                    local slot = slot_names and slot_names[slot_id]
+                    if slot ~= "none" then
+                        local by_slot = items.slots[slot]
+                        -- An explicit slot rules out a guess from another slot.
+                        item = by_slot and by_slot[name] or false
+                    end
                 end
+                if item == nil and name then talent = talents[name] end
             end
-            local talent = name and talents[name]
             if item then
                 v.source_category, v.source_sub_category = item.item_type, item.type
                 v.source_item_name, v.source_name, v.source_icon = item.item_display_name, item.display_name, item.icon
-            elseif item ~= false and talent then
+            elseif explicit_talent or item ~= false and (talent or category == "talents") then
                 v.source_category, v.source_sub_category = "Talent", "Talent"
-                v.source_item_name, v.source_name, v.source_icon = "N.a.", talent.display_name, talent.icon
-            elseif item ~= false and category == "talents" then
-                v.source_category, v.source_sub_category = "Talent", "Talent"
-                v.source_item_name, v.source_name = "N.a.", "Unknown"
+                v.source_item_name = "N.a."
+                v.source_name = talent and talent.display_name or talent_name or "Unknown"
+                v.source_icon = talent and talent.icon or nil
             else
                 v.source_category, v.source_sub_category = "Generic", "Generic"
                 v.source_item_name, v.source_name, v.source_icon = "Unknown", "Unknown", "Unknown"
             end
             v.buff_template_id, v.optional_lerp_value, v.optional_parent_buff_id = nil, nil, nil
-            v.buff_template_name, v.parent_buff_template_name = nil, nil
+            v.buff_template_name, v.parent_buff_template_name, v.from_talent_name = nil, nil, nil
             v.optional_item_slot_id, v.player_unit_uuid, v.unit_position, v.activation_frame = nil, nil, nil, nil
         end)
     end):next(function() data:complete_dataset() end)

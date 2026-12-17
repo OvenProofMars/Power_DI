@@ -191,6 +191,7 @@ local rpc_player_unit_exit_coherency = function (self, channel_id, game_object_i
 end
 local function add_buff_row(self, unit, unit_uuid, event, buff_template_id, optional_lerp_value, optional_item_slot_id, optional_parent_buff_template_id, from_talent_id, server_index)
     local names = NetworkLookup.buff_templates
+    local talent_name = from_talent_id and NetworkLookup.archetype_talent_names[from_talent_id]
     local row = {
         event = event,
         unit_uuid = unit_uuid,
@@ -203,6 +204,7 @@ local function add_buff_row(self, unit, unit_uuid, event, buff_template_id, opti
         optional_parent_buff_id = optional_parent_buff_template_id,
         parent_buff_template_name = optional_parent_buff_template_id and names[optional_parent_buff_template_id],
         from_talent_id = from_talent_id,
+        from_talent_name = talent_name ~= "n/a" and talent_name or nil,
         from_specialization = from_talent_id,
         server_index = server_index,
     }
