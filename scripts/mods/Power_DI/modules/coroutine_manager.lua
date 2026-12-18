@@ -1,3 +1,4 @@
+local mod = get_mod("Power_DI")
 local PDI
 local coroutine_manager = {}
 
@@ -5,16 +6,27 @@ local queue = {}
 local start_counter = Application.query_performance_counter
 local counter_ms = Application.time_since_query
 local time_since_launch = Application.time_since_launch
-local DEFAULT_DT = 1 / 60
-local FRAME_FRACTION, MAX_BUDGET_MS = 0.05, 1
-local frame_counter, budget_ms
+local DEFAULT_FRAME_MS = 1000 / 60
+local AUTO_FRACTION, AUTO_MAX_MS = 0.05, 1
+local HEADROOM_FRACTION, MIN_TARGET_MS, MAX_TARGET_MS = 0.5, 0.25, 4
+local frame_counter, budget_ms, target_frame_ms
+
+coroutine_manager.set_target_fps = function(fps)
+    target_frame_ms = type(fps) == "number" and fps > 0 and fps < math.huge and 1000 / fps or nil
+end
 
 coroutine_manager.update = function(dt)
     local item = queue[1]
     if item then
-        if type(dt) ~= "number" or not (dt > 0 and dt < math.huge) then dt = DEFAULT_DT end
-        -- Use only a small share of the last frame; a hitch never raises the cap.
-        budget_ms = math.min(dt * (1000 * FRAME_FRACTION), MAX_BUDGET_MS)
+        local valid_dt = type(dt) == "number" and dt > 0 and dt < math.huge
+        local frame_ms = valid_dt and dt * 1000 or DEFAULT_FRAME_MS
+        if target_frame_ms and valid_dt then
+            -- Reserve half the measured headroom and keep work moving even below target.
+            local headroom_ms = (target_frame_ms - frame_ms) * HEADROOM_FRACTION
+            budget_ms = math.min(MAX_TARGET_MS, math.max(MIN_TARGET_MS, headroom_ms))
+        else
+            budget_ms = math.min(frame_ms * AUTO_FRACTION, AUTO_MAX_MS)
+        end
         local timing = item.timing
         if timing and item.queued_at then
             timing.queue_ms = (timing.queue_ms or 0) + (time_since_launch() - item.queued_at) * 1000
@@ -49,6 +61,7 @@ end
 --Initializing module--
 coroutine_manager.init = function (input_table)
     PDI = input_table
+    coroutine_manager.set_target_fps(mod:get("coroutine_target_fps"))
 end
 
 

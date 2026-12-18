@@ -96,6 +96,16 @@ return {
 		["zh-cn"] = "自动保存操作之间的间隔时间，单位为秒",
 		["zh-tw"] = "自動儲存之間的時間間隔（單位：秒）",
 	},
+	coroutine_target_fps_title = {
+		en = "Coroutine target FPS",
+		["zh-cn"] = "协程目标帧率",
+		["zh-tw"] = "協程目標幀率",
+	},
+	coroutine_target_fps_tooltip = {
+		en = "0 uses the automatic budget. Set a target below the FPS you normally sustain to use spare frame time for report generation. Lower targets can load reports faster. This does not cap or guarantee game FPS.",
+		["zh-cn"] = "设为 0 时使用自动预算。将目标设为低于平时能稳定维持的帧率，可利用空余帧时间生成报告。较低的目标可加快报告加载，但不会限制或保证游戏帧率。",
+		["zh-tw"] = "設為 0 時使用自動預算。將目標設為低於平時能穩定維持的幀率，可利用空餘幀時間生成報告。較低的目標可加快報告載入，但不會限制或保證遊戲幀率。",
+	},
 	save_timing_title = {
 		en = "Save timing",
 		["zh-cn"] = "保存耗时",

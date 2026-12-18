@@ -66,11 +66,19 @@ do
         {dt = 0, first_slice = 6},
         {dt = 0 / 0, first_slice = 6},
         {dt = math.huge, first_slice = 6},
+        {fps = 60, dt = 1 / 120, first_slice = 31},
+        {fps = 60, dt = 1 / 80, first_slice = 16},
+        {fps = 100, dt = 1 / 120, first_slice = 6},
+        {fps = 60, dt = 1 / 60, first_slice = 1},
+        {fps = 60, dt = 1 / 30, first_slice = 1},
+        {fps = 60, dt = 0, first_slice = 6},
+        {fps = 0, dt = 1 / 120, first_slice = 3},
         {first_slice = 6},
     }) do
+        coroutines.set_target_fps(test.fps)
         local processed = 0
         local job = fixture.observe(coroutines.new(function()
-            for _ = 1, 21 do
+            for _ = 1, 40 do
                 if coroutines.must_yield() then coroutine.yield() end
                 processed = processed + 1
             end
@@ -78,9 +86,9 @@ do
         end))
         coroutines.update(test.dt)
         fixture.pump()
-        assert(not job.done and processed == test.first_slice, tostring(test.dt))
+        assert(not job.done and processed == test.first_slice, tostring(test.fps) .. " FPS target at dt=" .. tostring(test.dt))
         pump(job)
-        assert(job.value == 21 and processed == 21)
+        assert(job.value == 40 and processed == 40)
     end
     fixture.set_query_step_ms(1)
 end

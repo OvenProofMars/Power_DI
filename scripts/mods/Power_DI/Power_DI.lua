@@ -51,6 +51,7 @@ local setting_functions = {
     auto_save =  PDI.save_manager.set_auto_save,
     auto_save_interval =  PDI.save_manager.set_auto_save_interval,
     save_timing = PDI.save_manager.set_save_timing,
+    coroutine_target_fps = PDI.coroutine_manager.set_target_fps,
     date_format = ui_manager and ui_manager.set_date_format,
     open_ui_on_end_screen = PDI.set_open_ui_on_end_screen
 }

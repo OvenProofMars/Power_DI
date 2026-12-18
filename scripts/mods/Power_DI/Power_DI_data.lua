@@ -77,6 +77,16 @@ local mod_settings_data = {
                 }
             },
             {
+                setting_id = "coroutine_target_fps",
+                title = "coroutine_target_fps_title",
+                tooltip = "coroutine_target_fps_tooltip",
+                type = "numeric",
+                default_value = 0,
+                range = {0, 240},
+                unit_text = "FPS",
+                decimals_number = 0,
+            },
+            {
                 setting_id = "save_timing",
                 title = "save_timing_title",
                 tooltip = "save_timing_tooltip",
