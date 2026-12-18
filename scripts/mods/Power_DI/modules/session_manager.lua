@@ -7,6 +7,8 @@ local view_tokens, deletion_tokens, storage_tails, stopped = {}, {}, {}, {}
 local deletions = {}
 local runs = setmetatable({}, {__mode = "k"})
 local archive_tokens = setmetatable({}, {__mode = "k"})
+local report_cache_batches = {}
+local REPORT_CACHE_IDLE_SECONDS, REPORT_CACHE_BATCH_LIMIT = 3, 3
 local run_order, next_order = {}, 0
 local initial_history
 local archive_job, archive_window, archive_attempts
@@ -53,6 +55,12 @@ local function view_token(id) return view_tokens[id] or 0 end
 local function next_view(id) view_tokens[id] = view_token(id) + 1 end
 local function deletion_token(id) return deletion_tokens[id] or 0 end
 local function not_deleted(run) return run.fence == deletion_token(run.id) end
+
+local function archive_is_current(id, stamp, header)
+    return stamp and stamp.end_time and stamp.view == view_token(id) and stamp.fence == deletion_token(id)
+        and not live_id(id) and header and header.end_time == stamp.end_time and header.checkpoint_id == stamp.owner
+        and header.status == stamp.status and header.outcome == stamp.outcome
+end
 
 session_manager.prepare_session = function(session)
     PDI.datasource_manager.add_datasources(session)
@@ -173,6 +181,11 @@ session_manager.load_session = function(id, allowed)
     local token, fence = view_token(id), deletion_token(id)
     local function current()
         return token == view_token(id) and fence == deletion_token(id) and (not allowed or allowed())
+    end
+    local batch = report_cache_batches[id]
+    if batch and not deletions[id] and current()
+        and archive_is_current(id, archive_tokens[batch.session], header_for(id)) then
+        return PDI.promise.resolved(batch.session)
     end
     return enqueue(id, function()
         if not current() then return false end
@@ -504,18 +517,57 @@ session_manager.checkpoint = function(session)
     end)
 end
 
-session_manager.save_session = function(session, allowed)
+session_manager.queue_report_cache_save = function(session, report_id, valid)
     local id = session.info.session_id
-    local stamp = archive_tokens[session]
-    if id == "local" or not stamp or not stamp.end_time then return PDI.promise.resolved(false) end
-    return enqueue(id, function()
-        local header = header_for(id)
-        if stamp.view ~= view_token(id) or stamp.fence ~= deletion_token(id) or live_id(id)
-            or not header or header.end_time ~= stamp.end_time or header.checkpoint_id ~= stamp.owner
-            or header.status ~= stamp.status or header.outcome ~= stamp.outcome or (allowed and not allowed()) then
-            return false
+    if id == "local" or deletions[id] or not archive_is_current(id, archive_tokens[session], header_for(id)) then return false end
+    local batch = report_cache_batches[id]
+    if not batch then
+        -- Reports are disposable. Bound how many full archives a browsing streak can retain.
+        local count, oldest_id, oldest = 0, nil, nil
+        for key, pending in pairs(report_cache_batches) do
+            count = count + 1
+            if not pending.saving and (not oldest or pending.deadline < oldest.deadline) then
+                oldest_id, oldest = key, pending
+            end
         end
-        return PDI.save_manager.save(id, session)
+        if count == REPORT_CACHE_BATCH_LIMIT then
+            if not oldest_id then return false end
+            report_cache_batches[oldest_id] = nil
+        end
+    end
+    if not batch or batch.session ~= session or batch.saving then
+        batch = {session = session, reports = {}}
+        report_cache_batches[id] = batch
+    end
+    batch.reports[report_id] = valid
+    batch.deadline = time_since_launch() + REPORT_CACHE_IDLE_SECONDS
+    return true
+end
+
+session_manager.flush_report_cache = function(allowed)
+    if not next(report_cache_batches) or recording or PDI.storage_state ~= "ready" then return end
+    local now = time_since_launch()
+    local id, batch
+    for key, pending in pairs(report_cache_batches) do
+        if not archive_is_current(key, archive_tokens[pending.session], header_for(key)) then
+            report_cache_batches[key] = nil
+        elseif not pending.saving and not storage_tails[key] and pending.deadline <= now
+            and (not batch or pending.deadline < batch.deadline) then
+            id, batch = key, pending
+        end
+    end
+    if not batch or not allowed() or not PDI.save_manager.is_idle() then return end
+    batch.saving = true
+    local function retire()
+        if report_cache_batches[id] == batch then report_cache_batches[id] = nil end
+    end
+    enqueue(id, function()
+        for _, valid in pairs(batch.reports) do
+            if valid() then return PDI.save_manager.save(id, batch.session, "report_cache") end
+        end
+    end):next(retire, function(err)
+        retire()
+        log_failure("save report cache for", id, err)
     end)
 end
 
@@ -535,6 +587,7 @@ session_manager.delete_session = function(id)
         end):next(function(success)
             deletion_tokens[id] = deletion_token(id) + 1
             next_view(id)
+            report_cache_batches[id] = nil
             stopped[id], run_order[id] = nil, nil
             if initial_history then initial_history[id] = nil end
             if recent and recent ~= recording and recent.info.session_id == id then recent = nil end

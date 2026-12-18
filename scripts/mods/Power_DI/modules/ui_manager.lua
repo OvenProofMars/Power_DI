@@ -2754,14 +2754,11 @@ local function handle_changes()
                     id, report_id, template.dataset_name, tostring(not not force), (time_since_launch() - timing.started) * 1000,
                     timing.recovery_ms, widgets_ms, format_report_phase(timing.dataset), format_report_phase(timing.pivot))
             end
-            local header = PDI.data.save_data.sessions[id]
-            if not force and not cache_hit and header and header.end_time
-                and session.reports[template.id] == report then
-                local function can_save()
-                    return current() and coherent() and session.reports[template.id] == report
-                end
-                PDI.session_manager.save_session(session, can_save):catch(function(err)
-                    if can_save() then error_message = err end
+            local cache_key = session.report_template_hash_lookup[report_id]
+            if not force and not cache_hit and cache_key and session.reports[report_id] == report then
+                PDI.session_manager.queue_report_cache_save(session, report_id, function()
+                    return coherent() and session.reports[report_id] == report
+                        and session.report_template_hash_lookup[report_id] == cache_key
                 end)
             end
         end):catch(function(err)
@@ -3499,6 +3496,10 @@ ui_manager.open_ui = function(instance)
         end
     end
 end
+ui_manager.report_requests_pending = function()
+    return loading or load_session or load_report
+end
+
 --Function to handle closing the UI
 ui_manager.close_ui = function()
     view_stamp = view_stamp + 1

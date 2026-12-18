@@ -533,9 +533,7 @@ local delete_first = fixture.observe(ordered.session_manager.delete_session('fir
 ordered_disk:finish(ordered_disk.active.power_di)
 ordered.save_manager.update(); fixture.pump()
 late_mission:resolve({mission = {category = 'auric'}})
-local stale_cache = fixture.observe(ordered.session_manager.save_session(historical.value))
-fixture.pump()
-assert(delete_first.value and stale_cache.done and stale_cache.value == false)
+assert(delete_first.value and not ordered.session_manager.queue_report_cache_save(historical.value, 'r', function() return true end))
 assert(not ordered_disk.active.first and not ordered_disk.active.power_di)
 assert(not ordered.data.save_data.sessions.first and not ordered.data.save_data.sessions.second.mission_data)
 Managers.mechanism.backend_mission_id = function() end

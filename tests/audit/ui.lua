@@ -39,7 +39,11 @@ local report = {id = 'r', name = 'Report', dataset_name = 'events',
     filter_function_string = 'return select(1, ...).amount > 0',
     values = {{type = 'sum', label = 'Amount', field_name = 'amount', format = 'number', visible = true}}}
 local function pump()
-    for _ = 1, 15 do save.update(); coroutines.update(); fixture.pump() end
+    for _ = 1, 15 do
+        save.update(); coroutines.update(); fixture.pump()
+        pdi.session_manager.flush_report_cache(function() return not manager.report_requests_pending() end)
+        fixture.pump()
+    end
 end
 local function finish(token, data, err)
     disk:finish(token, data, err)
@@ -145,6 +149,9 @@ finish(disk.active.b, session('B'))
 assert(not gates.B, 'stale B completion must not start a report')
 gates.A:resolve(true)
 pump()
+assert(not disk.active.a, 'report delivery must not submit an archive write')
+fixture.advance_wall_ms(3000)
+pump()
 assert(disk.active.a and disk.active.a.kind == 'save',
     'cache save missing: ' .. tostring(engine.draw(view).error_message.content.text))
 finish(disk.active.a, nil, 'cache save failed')
@@ -177,6 +184,11 @@ view:update(0, 0)
 saved = pdi.data.save_data.report_templates.r
 assert(saved.filters[1] == 'amount > 0' and #saved.filters == 1 and not saved.filter_function_string)
 finish(disk.active.power_di)
+view:update(0, 0)
+pump()
+fixture.advance_wall_ms(3000)
+pump()
+if disk.active.a then finish(disk.active.a) end
 
 engine.click('sessions_tab')
 engine.select('workspace_inner', 1)
@@ -199,8 +211,7 @@ assert(failed_view.error_message.content.text:find('unreadable archive', 1, true
 engine.click('sessions_tab')
 engine.select('workspace_inner', 2)
 reopened:update(0, 0)
-if disk.active.a.kind == 'save' then finish(disk.active.a) end
-assert(disk.active.a.kind == 'load', 'a historical load must wait for the pending editor cache write')
+assert(disk.active.a and disk.active.a.kind == 'load', 'a completed batch must leave the archive reloadable')
 finish(disk.active.a, session('A'))
 reopened:update(0, 0)
 pump()

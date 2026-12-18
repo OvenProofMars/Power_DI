@@ -204,6 +204,9 @@ return function(t)
     locale_view:update(0, 0)
     pump()
     assert(total(locale_view) == '23' and requests == 2 and archive_session.datasets.events == warm_events)
+    assert(not disk.active.locale_archive)
+    fixture.advance_wall_ms(3000)
+    pump()
     local in_flight = assert(disk.active.locale_archive)
     language = 'zh-tw'
     finish(in_flight, nil, 'stale cache save error')
@@ -213,6 +216,8 @@ return function(t)
     locale_view:update(0, 0)
     pump()
     assert(total(locale_view) == '23' and requests == 3)
+    fixture.advance_wall_ms(3000)
+    pump()
     finish(assert(disk.active.locale_archive))
 
     -- A coherent warm hit with delayed delivery is still subject to the live locale.
@@ -302,22 +307,63 @@ return function(t)
         local dataset_work = tonumber(lines[2]:match('dataset%[.- work=([%d%.]+)'))
         local pivot_work = tonumber(lines[2]:match('pivot%[.- work=([%d%.]+)'))
         assert(dataset_work > 0 and pivot_work > 0 and tonumber(lines[2]:match('widgets=([%d%.]+)')) > 0)
-        finish(assert(disk.active.timed_archive))
+        assert(not disk.active.timed_archive)
 
-        t.manager.setup_reports()
+        -- A second request is still in flight when the first cache reaches its deadline.
+        local delivery = Promise:new()
+        local prepared
+        reports.generate_report = function(...)
+            return generate(...):next(function(result) prepared = result; return delivery end)
+        end
+        engine.click(other.id)
         timed:update(0, 0)
         pump()
-        assert(total(timed) == '12' and #lines == 3)
+        assert(prepared and not total(timed))
+        fixture.advance_wall_ms(4000)
+        pump()
+        assert(not disk.active.timed_archive, 'cache write started while a report was loading')
+        reports.generate_report = generate
+        delivery:resolve(prepared)
+        pump()
+        assert(total(timed) == '1' and #lines == 3 and not disk.active.timed_archive)
+
+        close(timed)
+        timed = open()
+        timed:update(0, 0)
+        pump()
+        assert(total(timed) == '12' and #lines == 4 and not disk.active.timed_archive)
         local warm = 'cache=hit wall=0.00 queue=0.00 work=0.00 peak_slice=0.00 slices=0'
-        assert(lines[3]:find('dataset[' .. warm .. ']', 1, true) and lines[3]:find('pivot[' .. warm .. ']', 1, true))
+        assert(lines[4]:find('dataset[' .. warm .. ']', 1, true) and lines[4]:find('pivot[' .. warm .. ']', 1, true))
 
         fixture.mod.settings.report_timing = false
         fixture.set_query_step_ms(0)
         t.manager.setup_reports()
         timed:update(0, 0)
         pump()
-        assert(total(timed) == '12' and #lines == 3)
+        assert(total(timed) == '12' and #lines == 4)
         close(timed)
+        fixture.advance_wall_ms(3000)
+        pump()
+        local write = assert(disk.active.timed_archive)
+        assert(write.kind == 'save' and write.data.reports.r and write.data.reports[other.id]
+            and write.data.datasources.Events[1].amount == 12)
+        finish(write)
+        local function write_count()
+            local count = 0
+            for _, token in ipairs(disk.started) do
+                if token.filename == 'timed_archive' and token.kind == 'save' then count = count + 1 end
+            end
+            return count
+        end
+        assert(write_count() == 1, 'both reports must share one archive write')
+
+        assert(sessions.queue_report_cache_save(recorded, 'r', function() return true end))
+        local deleted = fixture.observe(sessions.delete_session('timed-archive'))
+        finish(assert(disk.active.power_di))
+        fixture.advance_wall_ms(3000)
+        pump()
+        assert(deleted.value and write_count() == 1 and not disk.active.timed_archive)
+        pdi.data.session_data = live_source
         Log.info = log_info
     end
 

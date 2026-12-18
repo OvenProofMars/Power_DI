@@ -93,11 +93,17 @@ local function archive_destination()
     return archive_state and last_mission_id
 end
 
+local function can_save_report_cache()
+    return archive_state ~= "GameplayStateInit" and not PDI.utilities.in_game()
+        and (not ui_manager or not ui_manager.report_requests_pending())
+end
+
 --Main update loop--
 function mod.update(dt)
     PDI.save_manager.update(dt)
     PDI.session_manager.archive_abandoned_checkpoints(archive_destination)
     PDI.coroutine_manager.update(dt)
+    PDI.session_manager.flush_report_cache(can_save_report_cache)
 end
 
 --Trigger for updating settings--
