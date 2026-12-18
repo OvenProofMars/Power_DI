@@ -37,6 +37,26 @@ coroutines.update(); fixture.pump(); assert(not worker.done)
 coroutines.update(); fixture.pump(); assert(worker.done and worker.value == coroutine)
 
 do
+    -- Waiting between slices is wall time, not queue or execution time.
+    fixture.set_query_step_ms(0.125)
+    local timing = {}
+    local job = fixture.observe(coroutines.new(function()
+        for _ = 1, 3 do coroutines.must_yield() end
+        coroutine.yield()
+        coroutines.must_yield()
+        return 'completed'
+    end, timing))
+    fixture.advance_wall_ms(12)
+    coroutines.update(1 / 60)
+    fixture.pump()
+    fixture.advance_wall_ms(40)
+    coroutines.update(1 / 60)
+    fixture.pump()
+    assert(job.value == 'completed' and math.abs(timing.queue_ms - 12) < 0.0001)
+    assert(timing.slices == 2 and timing.work_ms == 0.75 and timing.peak_ms == 0.5)
+end
+
+do
     fixture.set_query_step_ms(0.125)
     for _, test in ipairs({
         {dt = 1 / 120, first_slice = 3},
@@ -920,6 +940,31 @@ local function damage_archive(session_id, hits)
     sources.add_datasources(archive)
     datasets.prepare_session(archive); reports.prepare_session(archive)
     return archive
+end
+
+do
+    local raw = {attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 10,
+        damage_profile_name = 'fixture_blade', attack_type = 'melee', damage_efficiency = 'full',
+        attacked_unit_damage_taken = 20, hit_world_position = {1, 2, 3}, retained_metadata = {source = 'fixture'}}
+    local archive = damage_archive('attack-projected-prefix', {raw})
+    local template = datasets.get_dataset_template(attack_template.dataset_name)
+    local pending = fixture.observe(datasets.generate_dataset(archive, template, true))
+    fixture.pump()
+    coroutines.update()
+    fixture.pump()
+    assert(not pending.done, 'the first projection must still be in flight')
+    archive.datasources.AttackReportManager[2] = {attacking_unit_uuid = 'p', attacked_unit_uuid = 'rager', damage = 5}
+    pump(pending)
+    assert(not pending.error and #pending.value[1] == 1)
+    local row = pending.value[1][1]
+    assert(row.attacker_player == 'id' and row.defender_class == 'mloc_rager' and row.damage == 10
+        and row.attack_type == 'melee' and row.damage_efficiency == 'full' and row.attacked_unit_damage_taken == 20)
+    assert(not row.hit_world_position and not row.attacked_unit_uuid and raw.hit_world_position[1] == 1)
+    row.retained_metadata.source = 'changed'
+    assert(raw.retained_metadata.source == 'fixture')
+    local refreshed = fixture.observe(datasets.generate_dataset(archive, template, true))
+    pump(refreshed)
+    assert(not refreshed.error and #refreshed.value[1] == 2 and refreshed.value[1][2].damage == 5)
 end
 
 do

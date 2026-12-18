@@ -1,4 +1,6 @@
 local mod = get_mod("Power_DI")
+local time_since_launch = Application.time_since_launch
+local start_counter, counter_ms = Application.query_performance_counter, Application.time_since_query
 
 local view_templates = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\view_templates]])
 local renderer_templates = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\renderer_templates]])
@@ -2623,6 +2625,13 @@ local function generate_temp_report_template()
     temp_report_template.rows = temp_rows
     return temp_report_template
 end
+
+local function format_report_phase(phase)
+    return string.format("cache=%s wall=%.2f queue=%.2f work=%.2f peak_slice=%.2f slices=%d",
+        phase.cache_hit and "hit" or "miss", phase.wall_ms or 0, phase.queue_ms or 0,
+        phase.work_ms or 0, phase.peak_ms or 0, phase.slices or 0)
+end
+
 --Function that handles loading and transitioning
 local function handle_changes()
     if load_session then
@@ -2710,6 +2719,7 @@ local function handle_changes()
         local view, request = view_stamp, report_stamp
         local session, id, report_id = loaded_session, selected_session_id, selected_report_id
         local force = force_report_generation or in_game
+        local timing = mod:get("report_timing") and {started = time_since_launch(), dataset = {}, pivot = {}}
         local function current()
             return view == view_stamp and request == report_stamp and active_scenegraph == "reports"
                 and selected_session_id == id and selected_report_id == report_id and loaded_session == session
@@ -2721,10 +2731,11 @@ local function handle_changes()
         local generation, fingerprint, template
         PDI.session_manager.await_recovery(session):next(function()
             if not current() then return end
+            if timing then timing.recovery_ms = (time_since_launch() - timing.started) * 1000 end
             template = generate_temp_report_template()
             generation = PDI.dataset_manager.publication_state(session)
             fingerprint = PDI.report_manager.locale_fingerprint()
-            return PDI.report_manager.generate_report(session, template, force)
+            return PDI.report_manager.generate_report(session, template, force, timing)
         end):next(function(data)
             if not data or not current() then return end
             local function coherent()
@@ -2733,9 +2744,16 @@ local function handle_changes()
             if data.stale or not coherent() then refresh(); return end
             local report, cache_hit = data[1], data[2]
             loaded_report = report
+            local widget_counter = timing and start_counter()
             ui_manager.setup_pivot_table(session)
+            local widgets_ms = widget_counter and counter_ms(widget_counter)
             displayed_generation, displayed_locale = data.source_generation, data.locale_fingerprint
             loading = false
+            if timing then
+                Log.info("Power_DI", "Report timing [%s / %s / %s] (ms): forced=%s total=%.2f recovery=%.2f widgets=%.2f dataset[%s] pivot[%s]",
+                    id, report_id, template.dataset_name, tostring(not not force), (time_since_launch() - timing.started) * 1000,
+                    timing.recovery_ms, widgets_ms, format_report_phase(timing.dataset), format_report_phase(timing.pivot))
+            end
             local header = PDI.data.save_data.sessions[id]
             if not force and not cache_hit and header and header.end_time
                 and session.reports[template.id] == report then

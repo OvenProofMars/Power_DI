@@ -266,6 +266,50 @@ return function(t)
     assert(total(editing) == '11' and not engine.draw(editing).name_input)
     close(editing)
 
+    do
+        local log_info = Log.info
+        local lines = {}
+        Log.info = function(category, format, ...)
+            if category == 'Power_DI' then lines[#lines + 1] = string.format(format, ...) end
+        end
+        fixture.mod.settings.report_timing = true
+        fixture.set_query_step_ms(0.125)
+        pdi.data.session_data = nil
+        index('timed-archive', true)
+        local timed = open()
+        fixture.advance_wall_ms(40)
+        local recorded = t.session('timed-archive')
+        recorded.datasources.Events = {row(12)}
+        finish(assert(disk.active.timed_archive), recorded)
+        assert(#lines == 1 and lines[1]:find('Report archive timing [timed-archive] (ms): wall=40.00', 1, true))
+        timed:update(0, 0)
+        pump()
+        fixture.advance_wall_ms(20)
+        resolve('timed-archive')
+        assert(total(timed) == '12' and #lines == 2)
+        assert(lines[2]:find('dataset[cache=miss', 1, true) and lines[2]:find('pivot[cache=miss', 1, true))
+        local dataset_work = tonumber(lines[2]:match('dataset%[.- work=([%d%.]+)'))
+        local pivot_work = tonumber(lines[2]:match('pivot%[.- work=([%d%.]+)'))
+        assert(dataset_work > 0 and pivot_work > 0 and tonumber(lines[2]:match('widgets=([%d%.]+)')) > 0)
+        finish(assert(disk.active.timed_archive))
+
+        t.manager.setup_reports()
+        timed:update(0, 0)
+        pump()
+        assert(total(timed) == '12' and #lines == 3)
+        local warm = 'cache=hit wall=0.00 queue=0.00 work=0.00 peak_slice=0.00 slices=0'
+        assert(lines[3]:find('dataset[' .. warm .. ']', 1, true) and lines[3]:find('pivot[' .. warm .. ']', 1, true))
+
+        fixture.mod.settings.report_timing = false
+        fixture.set_query_step_ms(0)
+        t.manager.setup_reports()
+        timed:update(0, 0)
+        pump()
+        assert(total(timed) == '12' and #lines == 3)
+        close(timed)
+        Log.info = log_info
+    end
+
     Managers.localization = nil
     Managers.state.game_mode = {game_mode_name = function() return 'mission' end}
     reports.register_report({name = 'audit_override', dataset_name = 'events', report_type = 'pivot_table',

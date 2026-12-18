@@ -4,12 +4,13 @@ package.path = darktide .. "/?.lua;" .. package.path
 BUILD = "release"
 local guid = 0
 Application = {guid = function() guid = guid + 1; return "test-" .. guid end}
-local cpu_ms, query_step_ms = 0, 0
+local cpu_ms, query_step_ms, wall_ms = 0, 0, 0
 Application.query_performance_counter = function() return cpu_ms end
 Application.time_since_query = function(stamp)
     cpu_ms = cpu_ms + query_step_ms
     return cpu_ms - stamp
 end
+Application.time_since_launch = function() return (wall_ms + cpu_ms) / 1000 end
 APPLICATION_SETTINGS = {game_version = "1.14.0"}
 Log = {error = function() end, warning = function() end}
 Mods = {lua = {loadstring = loadstring}}
@@ -51,6 +52,10 @@ local fixture = {Promise = Promise}
 
 function fixture.set_query_step_ms(step)
     query_step_ms = step
+end
+
+function fixture.advance_wall_ms(delta)
+    wall_ms = wall_ms + delta
 end
 
 function fixture.load(path)

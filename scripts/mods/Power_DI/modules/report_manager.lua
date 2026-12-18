@@ -1,5 +1,6 @@
 local mod = get_mod("Power_DI")
 local migrate_stock_reports = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\stock_report_migration]])
+local time_since_launch = Application.time_since_launch
 local PDI, user_reports
 local report_manager = {}
 report_manager.registered_reports = {}
@@ -552,9 +553,11 @@ report_manager.check_report_template_hash = function(session, template, fingerpr
             == report_cache_key(revision, template, fingerprint or report_manager.locale_fingerprint())
 end
 
-report_manager.generate_report = function(session, template, force)
+report_manager.generate_report = function(session, template, force, timing)
     local manager = PDI.dataset_manager
     local state = manager.publication_state(session)
+    local dataset_timing = timing and timing.dataset
+    local pivot_timing = timing and timing.pivot
     local fingerprint = report_manager.locale_fingerprint()
     local function current()
         return manager.publication_state(session) == state and report_manager.locale_fingerprint() == fingerprint
@@ -573,16 +576,27 @@ report_manager.generate_report = function(session, template, force)
         end
         if not force and manager.check_dataset_template_hash(session, dataset_template)
             and report_manager.check_report_template_hash(session, template, fingerprint) then
+            if timing then
+                dataset_timing.cache_hit, pivot_timing.cache_hit = true, true
+            end
             return {session.reports[template.id], true}
         end
-        return manager.generate_dataset(session, dataset_template, force):next(function(result)
+        local dataset_started = timing and time_since_launch()
+        local pivot_started
+        return manager.generate_dataset(session, dataset_template, force, dataset_timing):next(function(result)
             if not current() then return end
+            if timing then
+                dataset_timing.wall_ms = (time_since_launch() - dataset_started) * 1000
+                dataset_timing.cache_hit = result[2]
+                pivot_started = time_since_launch()
+            end
             dataset = result[1]
             if session.datasets[template.dataset_name] == dataset then
                 revision = session.dataset_revision_lookup[template.dataset_name]
             end
-            return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, template, dataset, current)
+            return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, pivot_timing, template, dataset, current)
         end):next(function(pivot)
+            if pivot_started then pivot_timing.wall_ms = (time_since_launch() - pivot_started) * 1000 end
             if pivot then return {pivot, false} end
         end)
     end):next(function(result)

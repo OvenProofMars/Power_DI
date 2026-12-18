@@ -4,6 +4,7 @@ local coroutine_manager = {}
 local queue = {}
 local start_counter = Application.query_performance_counter
 local counter_ms = Application.time_since_query
+local time_since_launch = Application.time_since_launch
 local DEFAULT_DT = 1 / 60
 local FRAME_FRACTION, MAX_BUDGET_MS = 0.05, 1
 local frame_counter, budget_ms
@@ -14,8 +15,19 @@ coroutine_manager.update = function(dt)
         if type(dt) ~= "number" or not (dt > 0 and dt < math.huge) then dt = DEFAULT_DT end
         -- Use only a small share of the last frame; a hitch never raises the cap.
         budget_ms = math.min(dt * (1000 * FRAME_FRACTION), MAX_BUDGET_MS)
+        local timing = item.timing
+        if timing and item.queued_at then
+            timing.queue_ms = (timing.queue_ms or 0) + (time_since_launch() - item.queued_at) * 1000
+            item.queued_at = nil
+        end
         frame_counter = start_counter()
         local status, output = coroutine.resume(item.co)
+        if timing then
+            local elapsed = counter_ms(frame_counter)
+            timing.work_ms = (timing.work_ms or 0) + elapsed
+            timing.peak_ms = math.max(timing.peak_ms or 0, elapsed)
+            timing.slices = (timing.slices or 0) + 1
+        end
         frame_counter = nil
         if status == true then
             if coroutine.status(item.co) == "dead" then
@@ -41,14 +53,16 @@ end
 
 
 --Function to create a new coroutine, returns a promise--
-coroutine_manager.new = function(fn, ...)
+coroutine_manager.new = function(fn, timing, ...)
     local coroutine_function = callback(fn,...)
     local co = coroutine.create(coroutine_function)
     local promise = PDI.promise:new()
-    local temp_table = {}
-    temp_table.co = co
-    temp_table.promise = promise
-    table.insert(queue, temp_table)
+    queue[#queue + 1] = {
+        co = co,
+        promise = promise,
+        timing = timing,
+        queued_at = timing and time_since_launch(),
+    }
     return promise
 end
 

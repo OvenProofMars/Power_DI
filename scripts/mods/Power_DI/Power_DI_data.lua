@@ -84,6 +84,13 @@ local mod_settings_data = {
                 default_value = false,
             },
             {
+                setting_id = "report_timing",
+                title = "report_timing_title",
+                tooltip = "report_timing_tooltip",
+                type = "checkbox",
+                default_value = false,
+            },
+            {
                 setting_id = "date_format",
                 title = "date_format_title",
                 tooltip = "date_format_tooltip",

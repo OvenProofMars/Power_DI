@@ -1,4 +1,5 @@
 local mod = get_mod("Power_DI")
+local time_since_launch = Application.time_since_launch
 local PDI
 local session_manager = {}
 local recording, recent
@@ -168,6 +169,7 @@ local function repair_header(id, owner, archive, allowed)
 end
 
 session_manager.load_session = function(id, allowed)
+    local requested_at = mod:get("report_timing") and time_since_launch()
     local token, fence = view_token(id), deletion_token(id)
     local function current()
         return token == view_token(id) and fence == deletion_token(id) and (not allowed or allowed())
@@ -176,6 +178,7 @@ session_manager.load_session = function(id, allowed)
         if not current() then return false end
         local header = header_for(id)
         if not header then return PDI.promise.rejected("Power DI session is not indexed: "..id) end
+        local loading_at = requested_at and time_since_launch()
         return load_raw(id, header, current):next(function(archive)
             if not archive or not current() then return false end
             local owner = header.checkpoint_id
@@ -199,6 +202,10 @@ session_manager.load_session = function(id, allowed)
             session_manager.prepare_session(archive)
             archive_tokens[archive] = {view = token, fence = fence, owner = owner,
                 end_time = header.end_time, status = header.status, outcome = header.outcome}
+            if requested_at then
+                Log.info("Power_DI", "Report archive timing [%s] (ms): wall=%.2f session_queue=%.2f",
+                    id, (time_since_launch() - requested_at) * 1000, (loading_at - requested_at) * 1000)
+            end
             return archive
         end)
     end)

@@ -106,6 +106,16 @@ return {
 		["zh-cn"] = "将保存耗时写入 Darktide 控制台日志。排查卡顿时可启用此选项。",
 		["zh-tw"] = "將儲存耗時寫入 Darktide 主控台日誌。排查畫面卡頓時可啟用此選項。",
 	},
+	report_timing_title = {
+		en = "Report timing",
+		["zh-cn"] = "报告加载耗时",
+		["zh-tw"] = "報告載入耗時",
+	},
+	report_timing_tooltip = {
+		en = "Log archive loading, dataset generation, pivot generation, and report view setup times to the Darktide console log.",
+		["zh-cn"] = "将存档加载、数据集生成、数据透视表生成和报告界面构建的耗时写入 Darktide 控制台日志。",
+		["zh-tw"] = "將存檔載入、資料集生成、樞紐分析表生成和報告介面建構的耗時寫入 Darktide 主控台日誌。",
+	},
 	debug_mode_title = {
 		en = "Debug mode",
 		["zh-cn"] = "调试模式",

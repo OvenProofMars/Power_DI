@@ -27,6 +27,22 @@ local function clone_datasource_coroutine (self, datasource_name)
     end
 end
 
+-- Transform a captured append prefix without cloning raw rows first.
+local function project_append_coroutine(self, datasource, prefix, project)
+    local output, clone = self.dataset, PDI.utilities.safe_clone
+    if is_array(datasource) then
+        for i = 1, prefix do
+            if must_yield(self) then coroutine.yield() end
+            output[i] = project(datasource[i], clone)
+        end
+    else
+        for key, row in pairs(datasource) do
+            if must_yield(self) then coroutine.yield() end
+            output[key] = project(row, clone)
+        end
+    end
+end
+
 --Coroutine to append a dataset with an other datasource--
 local function append_datasource_coroutine (self, datasource_name)
     PDI.debug("append_datasource_coroutine", "start")
@@ -395,7 +411,7 @@ end
 
 -- Templates must return their asynchronous chain or handle its errors themselves.
 -- Explicit complete_dataset remains the success signal, including for nil-returning templates.
-dataset_manager.generate_dataset = function(session, template, force)
+dataset_manager.generate_dataset = function(session, template, force, timing)
     local name = template.name
     local state = publication_state(session)
     local token = {}
@@ -407,6 +423,7 @@ dataset_manager.generate_dataset = function(session, template, force)
     local promise = PDI.promise:new()
     local data = new_request(session, template, force, promise, token)
     data.cache_key = cache_key
+    data.timing = timing
     PDI.promise.resolved():next(function()
         return template.dataset_function(data)
     end):next(function()
@@ -435,15 +452,15 @@ end
 --Function to append the dataset with a datasource, returns a promise, uses coroutines--
 dataset_manager.append_dataset = function(self, datasource_name)
     if next(self.dataset) == nil then
-        return managed(self, PDI.coroutine_manager.new(clone_datasource_coroutine, self, datasource_name))
+        return managed(self, PDI.coroutine_manager.new(clone_datasource_coroutine, self.timing, self, datasource_name))
     else
-        return managed(self, PDI.coroutine_manager.new(append_datasource_coroutine, self, datasource_name))
+        return managed(self, PDI.coroutine_manager.new(append_datasource_coroutine, self.timing, self, datasource_name))
     end
 end
 
 --Function to iterate over the dataset, returns a promise, uses coroutines--
 dataset_manager.iterate_dataset = function(self, calculation_function)
-    return managed(self, PDI.coroutine_manager.new(iterate_dataset_coroutine, self, calculation_function))
+    return managed(self, PDI.coroutine_manager.new(iterate_dataset_coroutine, self.timing, self, calculation_function))
 end
 
 --Function to iterate over a datasource, returns a promise, uses coroutines--
@@ -462,17 +479,21 @@ dataset_manager.iterate_datasource = function(self, data_source_name, calculatio
     end
     
     local datasource = self.datasources[data_source_name]
-    return managed(self, PDI.coroutine_manager.new(iterate_datasource_coroutine, self, datasource, calculation_function))
+    return managed(self, PDI.coroutine_manager.new(iterate_datasource_coroutine, self.timing, self, datasource, calculation_function))
 end
 
 --Function to sort the dataset, returns a promise, uses coroutines--
 dataset_manager.sort_dataset = function(self, sort_function)
-    return managed(self, PDI.coroutine_manager.new(sort_dataset_coroutine, self, sort_function))
+    return managed(self, PDI.coroutine_manager.new(sort_dataset_coroutine, self.timing, self, sort_function))
 end
 
 --Array with the functions that will be made available to the dataset creation functions--
 function_set = {
     append_dataset = dataset_manager.append_dataset,
+    project_append = function(self, datasource_name, prefix, project)
+        return managed(self, PDI.coroutine_manager.new(project_append_coroutine, self.timing, self,
+            self.datasources[datasource_name], prefix, project))
+    end,
     iterate_dataset = dataset_manager.iterate_dataset,
     iterate_datasource = dataset_manager.iterate_datasource,
     sort_dataset = dataset_manager.sort_dataset,
