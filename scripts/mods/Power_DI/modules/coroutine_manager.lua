@@ -1,6 +1,6 @@
 local mod = get_mod("Power_DI")
 local PDI
-local coroutine_manager = {}
+local coroutine_manager = {cancelled = {}}
 
 local queue = {}
 local start_counter = Application.query_performance_counter
@@ -17,6 +17,12 @@ end
 
 coroutine_manager.update = function(dt)
     local item = queue[1]
+    -- Retire obsolete jobs without spending a frame's turn on each one.
+    while item and item.request_current and not item.request_current() do
+        table.remove(queue, 1)
+        item.promise:reject(coroutine_manager.cancelled)
+        item = queue[1]
+    end
     if item then
         local valid_dt = type(dt) == "number" and dt > 0 and dt < math.huge
         local frame_ms = valid_dt and dt * 1000 or DEFAULT_FRAME_MS
@@ -66,7 +72,7 @@ end
 
 
 --Function to create a new coroutine, returns a promise--
-coroutine_manager.new = function(fn, timing, ...)
+coroutine_manager.new = function(fn, timing, request_current, ...)
     local coroutine_function = callback(fn,...)
     local co = coroutine.create(coroutine_function)
     local promise = PDI.promise:new()
@@ -74,6 +80,7 @@ coroutine_manager.new = function(fn, timing, ...)
         co = co,
         promise = promise,
         timing = timing,
+        request_current = request_current,
         queued_at = timing and time_since_launch(),
     }
     return promise

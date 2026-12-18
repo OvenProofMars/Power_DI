@@ -96,9 +96,9 @@ return function(t)
         pdi.debug = function(name, message)
             if name == 'generate_pivot_table_report_coroutine' and message == 'group data start' then started_pivot = true end
         end
-        reports.generate_report = function(session, template, force)
+        reports.generate_report = function(...)
             requests = requests + 1
-            local request = generate(session, template, force)
+            local request = generate(...)
             if stage == 'settled' and requests == 1 then
                 return request:next(function(result) held = result; return hold end)
             end
@@ -149,17 +149,28 @@ return function(t)
     other.values[1].type = 'count'
     library[other.id] = other
     set_rows(live_source, 10, 6, 7)
+    local clone_started, clone_finished = false, false
+    pdi.debug = function(name, message)
+        if name == 'clone_datasource_coroutine' then
+            if message == 'start' then clone_started = true end
+            if message == 'end' then clone_finished = true end
+        end
+    end
+    fixture.set_query_step_ms(1)
     local switched = open()
     local superseded = gates['same-object']
+    superseded:resolve(true)
+    fixture.pump(); t.coroutines.update(); fixture.pump()
+    assert(clone_started and not clone_finished and not total(switched))
     engine.click(other.id)
     switched:update(0, 0)
     pump()
     assert(gates['same-object'] ~= superseded)
+    assert(not clone_finished and not live_source.reports.r and error_text(switched) == '')
+    pdi.debug = function() end
+    fixture.set_query_step_ms(0)
     resolve('same-object')
-    assert(total(switched) == '3')
-    superseded:resolve(true)
-    pump()
-    assert(total(switched) == '3', 'an older selection must not replace the displayed report')
+    assert(total(switched) == '3', 'the replacement must render without finishing the obsolete clone')
     close(switched)
 
     -- The pivot has already settled, but the Reports consumer has not accepted it.
@@ -170,10 +181,10 @@ return function(t)
     Managers.localization = {language = function() return language end, is_ready = function() return true end}
     local requests, held, archive_session = 0, nil, nil
     local hold = Promise:new()
-    reports.generate_report = function(session, template, force)
+    reports.generate_report = function(session, ...)
         archive_session = session
         requests = requests + 1
-        local request = generate(session, template, force)
+        local request = generate(session, ...)
         if requests == 1 then return request:next(function(result) held = result; return hold end) end
         return request
     end
@@ -206,8 +217,8 @@ return function(t)
 
     -- A coherent warm hit with delayed delivery is still subject to the live locale.
     local pending = Promise:new()
-    reports.generate_report = function(session, template, force)
-        return generate(session, template, force):next(function(result)
+    reports.generate_report = function(...)
+        return generate(...):next(function(result)
             assert(result[2], 'expected a warm cache result before delivery')
             held = result
             return pending

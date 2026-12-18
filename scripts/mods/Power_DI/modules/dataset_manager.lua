@@ -392,6 +392,10 @@ end
 
 local function publish_request(data)
     if data.settled or not data.template_done or not data.completion_requested then return end
+    if data.request_current and not data.request_current() then
+        reject_request(data, PDI.coroutine_manager.cancelled)
+        return
+    end
     local session, name = data.session, data.name
     local state = publications[session]
     if state and state.datasets[name] == data.token then
@@ -411,7 +415,7 @@ end
 
 -- Templates must return their asynchronous chain or handle its errors themselves.
 -- Explicit complete_dataset remains the success signal, including for nil-returning templates.
-dataset_manager.generate_dataset = function(session, template, force, timing)
+dataset_manager.generate_dataset = function(session, template, force, timing, request_current)
     local name = template.name
     local state = publication_state(session)
     local token = {}
@@ -424,7 +428,11 @@ dataset_manager.generate_dataset = function(session, template, force, timing)
     local data = new_request(session, template, force, promise, token)
     data.cache_key = cache_key
     data.timing = timing
+    data.request_current = request_current
     PDI.promise.resolved():next(function()
+        if request_current and not request_current() then
+            return PDI.promise.rejected(PDI.coroutine_manager.cancelled)
+        end
         return template.dataset_function(data)
     end):next(function()
         data.template_done = true
@@ -444,7 +452,8 @@ dataset_manager.dataset_complete = function(self)
     finish_request(self)
 end
 
-local function managed(self, promise)
+local function schedule(self, fn, ...)
+    local promise = PDI.coroutine_manager.new(fn, self.timing, self.request_current, self, ...)
     promise:catch(function(err) reject_request(self, err) end)
     return promise
 end
@@ -452,15 +461,15 @@ end
 --Function to append the dataset with a datasource, returns a promise, uses coroutines--
 dataset_manager.append_dataset = function(self, datasource_name)
     if next(self.dataset) == nil then
-        return managed(self, PDI.coroutine_manager.new(clone_datasource_coroutine, self.timing, self, datasource_name))
+        return schedule(self, clone_datasource_coroutine, datasource_name)
     else
-        return managed(self, PDI.coroutine_manager.new(append_datasource_coroutine, self.timing, self, datasource_name))
+        return schedule(self, append_datasource_coroutine, datasource_name)
     end
 end
 
 --Function to iterate over the dataset, returns a promise, uses coroutines--
 dataset_manager.iterate_dataset = function(self, calculation_function)
-    return managed(self, PDI.coroutine_manager.new(iterate_dataset_coroutine, self.timing, self, calculation_function))
+    return schedule(self, iterate_dataset_coroutine, calculation_function)
 end
 
 --Function to iterate over a datasource, returns a promise, uses coroutines--
@@ -479,20 +488,19 @@ dataset_manager.iterate_datasource = function(self, data_source_name, calculatio
     end
     
     local datasource = self.datasources[data_source_name]
-    return managed(self, PDI.coroutine_manager.new(iterate_datasource_coroutine, self.timing, self, datasource, calculation_function))
+    return schedule(self, iterate_datasource_coroutine, datasource, calculation_function)
 end
 
 --Function to sort the dataset, returns a promise, uses coroutines--
 dataset_manager.sort_dataset = function(self, sort_function)
-    return managed(self, PDI.coroutine_manager.new(sort_dataset_coroutine, self.timing, self, sort_function))
+    return schedule(self, sort_dataset_coroutine, sort_function)
 end
 
 --Array with the functions that will be made available to the dataset creation functions--
 function_set = {
     append_dataset = dataset_manager.append_dataset,
     project_append = function(self, datasource_name, prefix, project)
-        return managed(self, PDI.coroutine_manager.new(project_append_coroutine, self.timing, self,
-            self.datasources[datasource_name], prefix, project))
+        return schedule(self, project_append_coroutine, self.datasources[datasource_name], prefix, project)
     end,
     iterate_dataset = dataset_manager.iterate_dataset,
     iterate_datasource = dataset_manager.iterate_datasource,

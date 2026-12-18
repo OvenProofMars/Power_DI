@@ -37,6 +37,28 @@ coroutines.update(); fixture.pump(); assert(not worker.done)
 coroutines.update(); fixture.pump(); assert(worker.done and worker.value == coroutine)
 
 do
+    local requested = true
+    local function current() return requested end
+    local slices = 0
+    local suspended = fixture.observe(coroutines.new(function()
+        slices = slices + 1
+        coroutine.yield()
+        slices = slices + 1
+    end, nil, current))
+    coroutines.update()
+    assert(slices == 1 and not suspended.done)
+    local queued = fixture.observe(coroutines.new(function()
+        slices = slices + 1
+    end, nil, current))
+    local next_job = fixture.observe(coroutines.new(function() return 'next report' end))
+    requested = false
+    coroutines.update()
+    fixture.pump()
+    assert(slices == 1 and next_job.value == 'next report')
+    assert(suspended.error == coroutines.cancelled and queued.error == coroutines.cancelled)
+end
+
+do
     -- Waiting between slices is wall time, not queue or execution time.
     fixture.set_query_step_ms(0.125)
     local timing = {}

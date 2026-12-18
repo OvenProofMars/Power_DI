@@ -553,15 +553,17 @@ report_manager.check_report_template_hash = function(session, template, fingerpr
             == report_cache_key(revision, template, fingerprint or report_manager.locale_fingerprint())
 end
 
-report_manager.generate_report = function(session, template, force, timing)
+report_manager.generate_report = function(session, template, force, timing, requested)
     local manager = PDI.dataset_manager
     local state = manager.publication_state(session)
     local dataset_timing = timing and timing.dataset
     local pivot_timing = timing and timing.pivot
     local fingerprint = report_manager.locale_fingerprint()
     local function current()
-        return manager.publication_state(session) == state and report_manager.locale_fingerprint() == fingerprint
+        return (not requested or requested()) and manager.publication_state(session) == state
+            and report_manager.locale_fingerprint() == fingerprint
     end
+    local request_current = requested and current
     local function stale()
         return {stale = true, source_generation = state, locale_fingerprint = fingerprint}
     end
@@ -583,7 +585,7 @@ report_manager.generate_report = function(session, template, force, timing)
         end
         local dataset_started = timing and time_since_launch()
         local pivot_started
-        return manager.generate_dataset(session, dataset_template, force, dataset_timing):next(function(result)
+        return manager.generate_dataset(session, dataset_template, force, dataset_timing, request_current):next(function(result)
             if not current() then return end
             if timing then
                 dataset_timing.wall_ms = (time_since_launch() - dataset_started) * 1000
@@ -594,7 +596,8 @@ report_manager.generate_report = function(session, template, force, timing)
             if session.datasets[template.dataset_name] == dataset then
                 revision = session.dataset_revision_lookup[template.dataset_name]
             end
-            return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, pivot_timing, template, dataset, current)
+            return PDI.coroutine_manager.new(generate_pivot_table_report_coroutine, pivot_timing, request_current,
+                template, dataset, current)
         end):next(function(pivot)
             if pivot_started then pivot_timing.wall_ms = (time_since_launch() - pivot_started) * 1000 end
             if pivot then return {pivot, false} end
@@ -616,7 +619,7 @@ report_manager.generate_report = function(session, template, force, timing)
         result.source_generation, result.locale_fingerprint = state, fingerprint
         return result
     end, function(err)
-        if not current() then return stale() end
+        if err == PDI.coroutine_manager.cancelled or not current() then return stale() end
         return PDI.promise.rejected(err)
     end)
 end

@@ -2735,7 +2735,7 @@ local function handle_changes()
             template = generate_temp_report_template()
             generation = PDI.dataset_manager.publication_state(session)
             fingerprint = PDI.report_manager.locale_fingerprint()
-            return PDI.report_manager.generate_report(session, template, force, timing)
+            return PDI.report_manager.generate_report(session, template, force, timing, current)
         end):next(function(data)
             if not data or not current() then return end
             local function coherent()
