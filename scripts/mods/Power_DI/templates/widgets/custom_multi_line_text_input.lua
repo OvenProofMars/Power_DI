@@ -2,9 +2,7 @@ local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local _math_max = math.max
 local _math_min = math.min
 local _math_clamp = math.clamp
-local _math_floor = math.floor
-local _ui_renderer_text_size = UIRenderer.text_size
-local _ui_renderer_text_height = UIRenderer.text_height
+local _ui_renderer_styled_text_size = UIRenderer.styled_text_size
 local _ui_renderer_word_wrap = UIRenderer.word_wrap
 local _utf8_string_length = Utf8.string_length
 local _utf8_sub_string = Utf8.sub_string
@@ -12,6 +10,7 @@ local _utf8_sub_string = Utf8.sub_string
 local input_service = Managers.input:get_input_service("View")
 
 local font_color = Color.terminal_text_body(200, true)
+local INPUT_PADDING = 4
 
 local function _find_next_word(text, caret_position)
 	caret_position = Utf8.find(text, "%s", caret_position)
@@ -73,6 +72,102 @@ local function _remove_text(input_text, selection_start, selection_end, caret_po
 	return input_text, caret_position
 end
 
+local function _layout_text(renderer, text, style, width, scale)
+	local font = {
+		font_type = style.font_type,
+		font_size = _math_max(style.font_size * scale, 1),
+		line_spacing = style.line_spacing,
+		text_vertical_alignment = "top",
+		text_horizontal_alignment = "left",
+	}
+	local _, one_line = _ui_renderer_styled_text_size(renderer, "M", font)
+	local _, two_lines = _ui_renderer_styled_text_size(renderer, "M\nM", font)
+	local step = (two_lines - one_line) / scale
+	local rows, displayed = {}, {}
+	local source_start = 1
+
+	local function add_row(row, start)
+		local index = #rows + 1
+		local length = _utf8_string_length(row)
+		rows[index] = {text = row, start = start, length = length}
+		displayed[index] = row
+		return length
+	end
+
+	for logical_line in (text .. "\n"):gmatch("(.-)\n") do
+		local line = logical_line:gsub("\r$", "")
+		local wrapped = line ~= "" and _ui_renderer_word_wrap(renderer, line, font.font_type, font.font_size, width)
+		local first_row = #rows + 1
+		local byte, position = 1, source_start
+		if wrapped then
+			for _, row in ipairs(wrapped) do
+				-- Soft wraps can omit separators. Map back to the original insertion positions.
+				local from, to = line:find(row, byte, true)
+				if not from then
+					for i = #rows, first_row, -1 do rows[i], displayed[i] = nil, nil end
+					break
+				end
+				position = position + _utf8_string_length(line:sub(byte, from - 1))
+				position = position + add_row(row, position)
+				byte = to + 1
+			end
+		end
+		if #rows < first_row then add_row(line, source_start) end
+		source_start = source_start + _utf8_string_length(logical_line) + 1
+	end
+
+	return {
+		rows = rows, display = table.concat(displayed, "\n"), font = font, scale = scale,
+		width = width, step = step > 0 and step or style.font_size,
+		length = source_start - 2,
+	}
+end
+
+local function _row_for_position(rows, position)
+	for i = 2, #rows do
+		if position < rows[i].start then return i - 1 end
+	end
+	return #rows
+end
+
+local function _caret_x(renderer, layout, row, position)
+	local length = _math_clamp(position - row.start, 0, row.length)
+	if length == 0 then return 0 end
+	local _, _, _, caret = _ui_renderer_styled_text_size(renderer, _utf8_sub_string(row.text, 1, length), layout.font)
+	return caret[1] / layout.scale
+end
+
+local function _set_rect(style, x, y, width, height)
+	style.offset[1], style.offset[2] = x, y
+	style.size[1], style.size[2] = width, height
+end
+
+local function _update_selection_geometry(renderer, styles, layout, first, last)
+	local a, b, c = styles.selection_1, styles.selection_2, styles.selection_3
+	a.size[1], b.size[1], c.size[1] = 0, 0, 0
+	if not first or not last or first >= last then return end
+
+	local rows = layout.rows
+	local from, to = _row_for_position(rows, first), _row_for_position(rows, last)
+	local x, y = styles.display_text.offset[1], styles.display_text.offset[2]
+	local step = layout.step
+	local start_x = _caret_x(renderer, layout, rows[from], first)
+	local end_x = _caret_x(renderer, layout, rows[to], last)
+	local start_y, end_y = y + (from - 1) * step, y + (to - 1) * step
+	if from == to then
+		_set_rect(a, x + start_x, start_y, end_x - start_x, step)
+	else
+		local row_end = rows[from].start + rows[from].length
+		_set_rect(a, x + start_x, start_y, _caret_x(renderer, layout, rows[from], row_end) - start_x, step)
+		if to > from + 1 then
+			_set_rect(b, x, start_y + step, layout.width, (to - from - 1) * step)
+			_set_rect(c, x, end_y, end_x, step)
+		else
+			_set_rect(b, x, end_y, end_x, step)
+		end
+	end
+end
+
 local function _input_active_visibility_function(content, style)
 	return content.is_writing
 end
@@ -91,18 +186,6 @@ local CustomMultiLineTextInput = {
 			local content = hotspot_content.parent
 
 			if content.last_frame_left_pressed and hotspot_content.on_pressed then
-				local is_writing = not content.is_writing
-
-				if is_writing then
-					local input_text = content.input_text
-					local text_length = input_text and _utf8_string_length(input_text) or 0
-
-					-- if input_text and text_length > 0 and not content.selected_text then
-					-- 	content.input_text = ""
-					-- 	content.selected_text = input_text
-					-- end
-				end
-
 				content.is_writing = true
 			elseif content.last_frame_left_pressed then
 				content.is_writing = false
@@ -119,8 +202,8 @@ local CustomMultiLineTextInput = {
 			end
 
 			local input_service = ui_renderer.input_service
-			local caret_position = content.caret_position or 1
 			local updated_input_text = content.input_text or ""
+			local caret_position = _math_clamp(content.caret_position or 1, 1, _utf8_string_length(updated_input_text) + 1)
 			local is_selecting = input_service:get("select_text")
 			local last_input = nil
 
@@ -166,8 +249,7 @@ local CustomMultiLineTextInput = {
 					is_selecting = false
 
 					if type(keystroke) == "string" then
-						updated_input_text = Utf8.string_insert(updated_input_text, caret_position, keystroke)
-						caret_position = caret_position + 1
+						updated_input_text, caret_position = _insert_text(updated_input_text, caret_position, keystroke, content.max_length)
 						last_input = last_input and last_input .. keystroke or keystroke
 					elseif type(keystroke) == "number" then
 						if keystroke == Keyboard.BACKSPACE then
@@ -189,6 +271,8 @@ local CustomMultiLineTextInput = {
 					end
 				end
 			end
+
+			caret_position = _math_clamp(caret_position, 1, _utf8_string_length(updated_input_text) + 1)
 
 			if caret_position ~= content.caret_position then
 				content._blink_time = 0
@@ -232,7 +316,7 @@ local CustomMultiLineTextInput = {
 					end
 				elseif last_input and selection_start ~= selection_end then
 					input_text, caret_position = _remove_text(old_input_text, selection_start, selection_end, old_caret_position)
-					input_text, caret_position = _insert_text(input_text, caret_position, last_input)
+					input_text, caret_position = _insert_text(input_text, caret_position, last_input, content.max_length)
 					deselect = true
 				elseif caret_position ~= old_caret_position then
 					deselect = true
@@ -289,179 +373,42 @@ local CustomMultiLineTextInput = {
 			content._selection_start = selection_start
 			content._selection_end = selection_end
 			content._selection_changed = true
-
-			Log.info("TextInputPasses", "Selected text: [%s]", selected_text)
 		end
 	},
 	{
 		pass_type = "logic",
 		value = function (pass, ui_renderer, ui_style, content, position, size)
-			local old_input_text = content._input_text
-			local new_input_text = content.input_text
-			local old_caret_position = content._caret_position
-			local new_caret_position = content.caret_position
-			local force_caret_update = content.force_caret_update
-			local text_has_changed = new_input_text ~= old_input_text
-			local caret_position_has_changed = new_caret_position ~= old_caret_position
-			
-			if not text_has_changed and not caret_position_has_changed and not force_caret_update then
-				return
+			local text = content.input_text or ""
+			local styles = ui_style.parent
+			local style = styles.display_text
+			local scale = ui_renderer.scale or 1
+			local width = _math_max(size[1] + style.size_addition[1], 1)
+			local layout = content._layout
+			local layout_changed = not layout or text ~= content._input_text or width ~= layout.width or scale ~= layout.scale
+				or style.font_type ~= layout.font.font_type or _math_max(style.font_size * scale, 1) ~= layout.font.font_size
+				or style.line_spacing ~= layout.font.line_spacing
+
+			if not layout_changed and content.caret_position == content._caret_position
+				and not content.force_caret_update and not content._selection_changed then return end
+
+			if layout_changed then
+				layout = _layout_text(ui_renderer, text, style, width, scale)
+				content._layout = layout
+				content.display_text = layout.display
 			end
 
-			local display_text_style = ui_style.parent.display_text
-			local font_type = display_text_style.font_type
-			local font_size = display_text_style.font_size
-
-			local text_hight = _ui_renderer_text_height(ui_renderer, new_input_text, font_type, font_size)
-			local max_text_width = (size[1] * ui_renderer.inverse_scale) - 1
-
-			if display_text_style.size_addition then
-				max_text_width = max_text_width + display_text_style.size_addition[1]
-			end
-
-			local rows = _ui_renderer_word_wrap(ui_renderer, new_input_text, font_type, font_size, max_text_width)
-
-			local previous_compound_row_length = 0
-			local current_row = 1
-
-			for index, row in ipairs(rows) do
-				local compound_row_length = previous_compound_row_length + _utf8_string_length(row)
-				if new_caret_position-1 <= compound_row_length then
-					current_row = index
-					break
-				end
-				previous_compound_row_length = compound_row_length
-			end
-		
-			local relative_caret_position = new_caret_position - previous_compound_row_length - 1
-			local row_string = rows[current_row] or ""
-			local row_sub_string = _utf8_sub_string(row_string, 1, relative_caret_position)
-			local _1, _2, _3, caret_offset_vector = _ui_renderer_text_size(ui_renderer, row_sub_string, font_type, font_size)
-
-			local caret_offset = caret_offset_vector[1]
-
-			content.caret_position = new_caret_position
-			content._input_text = new_input_text
-			content.display_text = new_input_text
-			content._caret_position = new_caret_position
+			local caret = _math_clamp(content.caret_position or 1, 1, layout.length + 1)
+			local row_index = _row_for_position(layout.rows, caret)
+			local x = _caret_x(ui_renderer, layout, layout.rows[row_index], caret)
+			_set_rect(styles.input_caret, style.offset[1] + x, style.offset[2] + (row_index - 1) * layout.step, 2, style.font_size)
+			content.caret_position, content._caret_position, content._input_text = caret, caret, text
 			content.force_caret_update = nil
 
-			local caret_style = ui_style.parent.input_caret
-			caret_style.offset[1] = display_text_style.offset[1] + caret_offset
-			caret_style.offset[2] = display_text_style.offset[2] + ((current_row-1)*text_hight)
-			caret_style.size[2] = display_text_style.font_size
+			if layout_changed or content._selection_changed then
+				_update_selection_geometry(ui_renderer, styles, layout, content._selection_start, content._selection_end)
+				content._selection_changed = nil
+			end
 		end
-	},
-	{
-		pass_type = "logic",
-		value = function (pass, ui_renderer, ui_style, content, position, size)
-			if not content._selection_changed then
-				return
-			end
-	
-			content._selection_changed = nil
-			local selection_start = content._selection_start
-			local selection_end = content._selection_end
-			local text = content._input_text
-			local display_text = content.display_text
-			local display_text_style = ui_style.parent.display_text
-	
-			local font_type = display_text_style.font_type
-			local font_size = display_text_style.font_size
-			local base_offset = display_text_style.offset[1]
-			local max_text_width = size[1] - base_offset
-			
-			local total_text_length = _utf8_string_length(text)
-	
-			local rows = UIRenderer.word_wrap(ui_renderer, text, font_type, font_size, max_text_width)
-	
-			local previous_compound_row_length = 0
-			local start_row, start_row_relative_selection_start, end_row, end_row_relative_selection_end
-			for index, row in ipairs(rows) do
-				local compound_row_length = previous_compound_row_length + _utf8_string_length(row)
-				if not start_row and selection_start <= compound_row_length then
-					start_row = index
-					start_row_relative_selection_start = selection_start - previous_compound_row_length -1
-				end
-				if not end_row and selection_end-1 <= compound_row_length then
-					end_row = index
-					end_row_relative_selection_end = selection_end - previous_compound_row_length -1
-				end
-				previous_compound_row_length = compound_row_length
-			end
-			
-			local text_hight = UIRenderer.text_height(ui_renderer, text, font_type, font_size)
-	
-			local start_row_string = rows[start_row] or ""
-			local start_row_string_width = _ui_renderer_text_size(ui_renderer, start_row_string, font_type, font_size)
-			local start_row_sub_string = _utf8_sub_string(start_row_string, 1, start_row_relative_selection_start)
-			local start_row_sub_string_width = _ui_renderer_text_size(ui_renderer, start_row_sub_string, font_type, font_size)
-	
-			local end_row_string = rows[end_row] or ""
-			local end_row_string_width = _ui_renderer_text_size(ui_renderer, end_row_string, font_type, font_size)
-			local end_row_sub_string = _utf8_sub_string(end_row_string, 1, end_row_relative_selection_end)
-			local end_row_sub_string_width = _ui_renderer_text_size(ui_renderer, end_row_sub_string, font_type, font_size)
-	
-			local vertical_end_offset = end_row*text_hight*1.25
-			
-			local selection_1_style = ui_style.parent.selection_1
-			local selection_2_style = ui_style.parent.selection_2
-			local selection_3_style = ui_style.parent.selection_3
-	
-			local nil_offset = {0,0,0}
-			local nil_size = {0,0}
-	
-			selection_1_style.offset = nil_offset
-			selection_1_style.size = nil_size
-			selection_2_style.offset = nil_offset
-			selection_2_style.size = nil_size
-			selection_3_style.offset = nil_offset
-			selection_3_style.size = nil_size
-	
-			local selection_1_offset = {start_row_sub_string_width+base_offset, text_hight*(start_row-1), 0}
-	
-			if end_row-start_row == 0 then
-				local selection_1_size = {}
-				selection_1_size[1] = end_row_sub_string_width - start_row_sub_string_width
-				selection_1_size[2] = text_hight
-				selection_1_style.offset = selection_1_offset
-				selection_1_style.size = selection_1_size
-			elseif end_row-start_row == 1 then
-				local selection_1_size = {}
-				selection_1_size[1] = start_row_string_width - start_row_sub_string_width
-				selection_1_size[2] = text_hight
-				selection_1_style.offset = selection_1_offset
-				selection_1_style.size = selection_1_size
-	
-				local selection_2_offset = {base_offset, text_hight*(end_row-1), 0}
-				local selection_2_size = {}
-				selection_2_size[1] = end_row_sub_string_width
-				selection_2_size[2] = text_hight
-				selection_2_style.offset = selection_2_offset
-				selection_2_style.size = selection_2_size
-			elseif end_row-start_row >= 2 then
-				local selection_1_size = {}
-				selection_1_size[1] = start_row_string_width - start_row_sub_string_width
-				selection_1_size[2] = text_hight
-				selection_1_style.offset = selection_1_offset
-				selection_1_style.size = selection_1_size
-	
-				local selection_2_offset = {base_offset, text_hight*(start_row), 0}
-				local selection_2_size = {}
-				selection_2_size[1] = max_text_width-(base_offset*2)
-				selection_2_size[2] = text_hight*(end_row-start_row-1)
-				selection_2_style.offset = selection_2_offset
-				selection_2_style.size = selection_2_size
-	
-				local selection_3_offset = {base_offset, text_hight*(end_row-1), 0}
-				local selection_3_size = {}
-				selection_3_size[1] = end_row_sub_string_width
-				selection_3_size[2] = text_hight
-				selection_3_style.offset = selection_3_offset
-				selection_3_style.size = selection_3_size
-			end
-		end,
-		visibility_function = _selection_visibility_function
 	},
 	{
 		style_id = "focused",
@@ -502,9 +449,10 @@ local CustomMultiLineTextInput = {
 			font_type= "proxima_nova_bold" ,
 			line_spacing= 1.2,
 			text_color= font_color,
-			offset= {4,4,1},
-			text_vertical_alignment= "top",
-			text_hotizontal_alignment = "left",
+			offset = {INPUT_PADDING, INPUT_PADDING, 1},
+			size_addition = {-2 * INPUT_PADDING, -2 * INPUT_PADDING},
+			text_vertical_alignment = "top",
+			text_horizontal_alignment = "left",
 			font_size = 20,
 			disabled_text_color= {255,60,60,60},
 			default_text_color= {255,255,255,255},
@@ -517,7 +465,7 @@ local CustomMultiLineTextInput = {
 
 			color = font_color,
 			offset = {0,0,2},
-			size = {2},
+			size = {2, 0},
 			size_addition = {0,0}
 		},
 		visibility_function = _input_active_visibility_function,
@@ -543,10 +491,7 @@ local CustomMultiLineTextInput = {
 				0,
 				0
 			},
-			size_addition = {
-				0,
-				0
-			},
+			size = {0, 0},
 			color = Color.terminal_frame_hover(255, true)
 		},
 		visibility_function = _selection_visibility_function
@@ -562,10 +507,7 @@ local CustomMultiLineTextInput = {
 				0,
 				0
 			},
-			size_addition = {
-				0,
-				0
-			},
+			size = {0, 0},
 			color = Color.terminal_frame_hover(255, true)
 		},
 		visibility_function = _selection_visibility_function
@@ -581,10 +523,7 @@ local CustomMultiLineTextInput = {
 				0,
 				0
 			},
-			size_addition = {
-				0,
-				0
-			},
+			size = {0, 0},
 			color = Color.terminal_frame_hover(255, true)
 		},
 		visibility_function = _selection_visibility_function
