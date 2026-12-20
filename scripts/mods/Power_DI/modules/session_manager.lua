@@ -609,10 +609,14 @@ session_manager.resume_or_create_session = function()
     local session = new_session(id)
     local run = {id = id, fence = deletion_token(id)}
     runs[session] = run
+    local player = Managers.player and Managers.player:local_player(1)
+    local profile = player and player:profile()
+    local character_id = profile and profile.character_id
+    if type(character_id) == "string" and character_id ~= "" then
+        session.info.local_player_character_id = character_id
+    end
     if id == "local" then
-        local player = Managers.player and Managers.player:local_player(1)
         local unit = player and player.player_unit
-        local profile = player and player:profile()
         local uuid = unit and PDI.utilities.get_unit_uuid(unit)
         if profile and uuid then
             session.datasources.PlayerProfiles[uuid] = PDI.utilities.copy(profile)

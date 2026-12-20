@@ -22,6 +22,7 @@ local attack_inputs = {
 
 local attack_reports = function(data)
     local info = data.session.info
+    local local_character_id = info and info.local_player_character_id
     local legacy = info and legacy_hp_versions[info.power_di_version]
     local hp = new_attack_hp_estimate(data.session_id == "local")
     local spawns = data.datasources.UnitSpawnerManager
@@ -85,6 +86,8 @@ local attack_reports = function(data)
         if defender and defender.profiled then
             row.defender_player, row.defender_name = defender.character_id, defender.name
         end
+        row.attacker_is_local_player = local_character_id ~= nil and row.attacker_player == local_character_id and 1 or 0
+        row.defender_is_local_player = local_character_id ~= nil and row.defender_player == local_character_id and 1 or 0
         row.killed = raw.attack_result == "died" and 1 or 0
         local amount, source = hp.estimate(raw, legacy and defender and defender.max_health)
         row.estimated_health_damage = amount
@@ -558,6 +561,8 @@ dataset_templates = {
         legend = {
             attacker_player = "player",
             defender_player = "player",
+            attacker_is_local_player = "number",
+            defender_is_local_player = "number",
             damage_efficiency = "string",
             weakspot_hit = "number",
             defender_faction = "string",

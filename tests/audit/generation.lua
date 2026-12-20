@@ -1019,6 +1019,27 @@ do
     local filtered_cell = render(zero_reported, estimate_filter).data.child_columns.id.values
     assert(filtered_cell[1] == '30' and filtered_cell[3] == 0)
 
+    local own = damage_archive('attack-filter-local-player', {
+        hits(10, nil, 'damaged', 'p', 'rager'),
+        hits(20, nil, 'damaged', 'respawn', 'rager'),
+        hits(40, nil, 'damaged', 'other', 'rager'),
+        hits(80, nil, 'damaged', 'rager', 'p'),
+        hits(160, nil, 'damaged', nil, 'rager'),
+    })
+    local own_filter = utilities.safe_clone(attack_template)
+    own_filter.id, own_filter.filters = 'filter-by-local-attacker', {'attacker_is_local_player == 1'}
+    render(own, own_filter)
+    assert(own.datasets[attack_template.dataset_name][1].attacker_is_local_player == 0)
+    own.info.local_player_character_id = 'id'
+    local profiles = own.datasources.PlayerProfiles
+    profiles.respawn = profiles.p
+    profiles.other = {character_id = 'other-id', name = profiles.p.name}
+    local own_pivot = render(own, own_filter)
+    assert(own_pivot.data.child_columns.id.values[1] == '30')
+    local rows = own.datasets[attack_template.dataset_name]
+    assert(rows[4].defender_is_local_player == 1 and rows[4].attacker_is_local_player == 0
+        and rows[3].attacker_is_local_player == 0 and rows[5].attacker_is_local_player == 0)
+
     local unknown = 'mloc_unknown_combatant'
     local hp, reported = 'mloc_confirmed_hp_loss', 'mloc_reported_damage'
     local detailed_attack = utilities.safe_clone(attack_template)

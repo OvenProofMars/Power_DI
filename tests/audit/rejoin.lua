@@ -84,7 +84,12 @@ return function(fixture, utilities, shared)
     for _, ordering in ipairs({'committed', 'payload_pending', 'index_pending', 'payload_failed', 'index_failed'}) do
         local env = system()
         env:read('power_di')
+        Managers.player = {local_player = function()
+            return {profile = function() return {character_id = 'recording-character'} end}
+        end}
         local a = env:enter('resume', 10)
+        Managers.player = nil
+        assert(a.info.local_player_character_id == 'recording-character')
         a.info.start_time, a.info.mission_data = 123, {category = 'auric'}
         shared.datasource_manager.record_keyed(a.datasources, 'UnitSpawnerManager', 'gone', {name = 'old'})
         shared.datasource_manager.record_keyed(a.datasources, 'UnitSpawnerManager', 'kept', {name = 'keep'})
