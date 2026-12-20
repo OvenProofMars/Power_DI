@@ -100,6 +100,7 @@ end
 
 --Main update loop--
 function mod.update(dt)
+    PDI.datasource_manager.player_buff_uptime_capture.update()
     PDI.save_manager.update(dt)
     PDI.session_manager.archive_abandoned_checkpoints(archive_destination)
     PDI.coroutine_manager.update(dt)
@@ -133,7 +134,9 @@ function mod.on_game_state_changed(status, state_name)
         mod:enable_all_hooks()
         PDI.datasource_manager.authority_capture.start(session)
         PDI.datasource_manager.client_health_capture.start(session)
+        PDI.datasource_manager.player_buff_uptime_capture.start(session)
     elseif state_name == "GameplayStateRun" and status == "exit" then
+        PDI.datasource_manager.player_buff_uptime_capture.stop(run_owner)
         PDI.datasource_manager.authority_capture.stop()
         PDI.datasource_manager.client_health_capture.stop()
         if PDI.session_manager.is_recording(run_owner) then
@@ -146,6 +149,7 @@ function mod.on_game_state_changed(status, state_name)
             end
         end
     elseif state_name == "StateGameScore" and status == "enter" then
+        PDI.datasource_manager.player_buff_uptime_capture.stop(run_owner)
         PDI.datasource_manager.authority_capture.stop()
         PDI.datasource_manager.client_health_capture.stop()
         if PDI.session_manager.is_recording(run_owner) then mod:disable_all_hooks() end
@@ -164,6 +168,9 @@ end
 
 mod:hook_safe(CLASS.GameModeManager, "_set_end_conditions_met", function(self, outcome)
     PDI.session_manager.record_outcome(outcome)
+    if outcome ~= nil and PDI.session_manager.is_recording(run_owner) then
+        PDI.datasource_manager.player_buff_uptime_capture.stop(run_owner)
+    end
 end)
 
 --Toggle the PDI UI--

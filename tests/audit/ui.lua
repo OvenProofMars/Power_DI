@@ -398,3 +398,124 @@ dofile('tests/audit/report_delivery.lua')({
     fixture = fixture, engine = engine, View = View, pdi = pdi, manager = manager,
     disk = disk, gates = gates, pump = pump, finish = finish, session = session, coroutines = coroutines,
 })
+
+do
+    local dictionary = fixture.load('Power_DI_localization.lua')
+    local original_localize = mod.localize
+    function mod:localize(key, ...)
+        local entry = dictionary[key]
+        return entry and string.format(entry.en, ...) or original_localize(self, key, ...)
+    end
+    Managers.state.game_mode = nil
+    pdi.data.session_data = session('local')
+    local stock = pdi.report_manager.get_report_template('mloc_player_buffs_report')
+    stock.id, stock.template_name, stock.name = 'buff-report', stock.name, 'Player buffs'
+    pdi.report_manager.get_user_reports()[stock.id] = stock
+    save.update_index(function(draft)
+        for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
+            draft.sessions[id] = header(id)
+            draft.sessions_index[#draft.sessions_index + 1] = id
+        end
+    end)
+    finish(assert(disk.active.power_di))
+
+    local measured, legacy = session('buff-measured'), session('buff-legacy')
+    measured.datasources.PlayerBuffUptime = {
+        {kind = 'capture_start'},
+        {kind = 'block', player = 'same-profile-id', player_name = 'Captured instead of profile', observed_seconds = 100,
+            buffs = {stacked_sample = {['1'] = 30, ['2'] = 20}}},
+        {kind = 'block', player = 'zz-capture', player_name = 'Captured only', observed_seconds = 50,
+            buffs = {stacked_sample = {['1'] = 5}}},
+    }
+    legacy.datasources.PlayerBuffExtension = {{unit_uuid = 'unit', event = 'add_buff'},
+        {unit_uuid = 'unit', event = 'remove_buff'}}
+    local report_view = View:new({}, pdi)
+    engine.instance = report_view
+    report_view:on_enter()
+    report_view:update(0, 0)
+    finish(assert(disk.active.buff_measured), measured)
+    engine.click(stock.id)
+    report_view:update(0, 0)
+    pump()
+    local function row_order()
+        local order = {}
+        for i, widget in ipairs(engine.grid('report_rows_inner')._widgets) do order[i] = widget.name end
+        return table.concat(order, ',')
+    end
+    local function cell(widget, index)
+        local pass = widget.passes[index + 1]
+        return pass and widget.content[pass.value_id]
+    end
+    local function label(widget)
+        return widget.content.row_title.text
+    end
+
+    local drawn = engine.draw(report_view)
+    assert(drawn.columns_frame and row_order() == 'source_category,buff_activity_type,template_name,stack_level')
+    assert(drawn['pivot_column_same-profile-id'].content.column_title.text == 'Profile buff-measured')
+    assert(drawn['pivot_column_zz-capture'].content.column_title.text == 'Captured only')
+    local rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(label(rows[1]) == 'Buff uptime (% of observed gameplay)' and not cell(values[1], 1))
+    assert(not engine.drawn[rows[2]] and not engine.drawn[values[2]])
+    engine.click(rows[1])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[2]] and engine.drawn[values[2]])
+    assert(label(rows[2]) == 'Generic' and not cell(values[2], 1))
+    assert(not engine.drawn[rows[3]] and not engine.drawn[values[3]])
+    engine.click(rows[2])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[3]] and engine.drawn[values[3]])
+    assert(label(rows[3]) == 'Unknown' and not cell(values[3], 1))
+    assert(not engine.drawn[rows[4]] and not engine.drawn[values[4]])
+    engine.click(rows[3])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[4]] and engine.drawn[values[4]])
+    assert(label(rows[4]) == 'stacked sample' and cell(values[4], 1) == '50.0%')
+    engine.click(rows[4])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[5]] and engine.drawn[rows[6]] and engine.drawn[values[5]] and engine.drawn[values[6]])
+    assert(label(rows[5]) == 'Stack 1+' and cell(values[5], 1) == '50.0%')
+    assert(label(rows[6]) == 'Stack 2+' and cell(values[6], 1) == '20.0%' and cell(values[6], 2) == '—')
+    engine.click(rows[2])
+    engine.draw(report_view)
+    for i = 3, 6 do assert(not engine.drawn[rows[i]] and not engine.drawn[values[i]]) end
+
+    engine.click('sessions_tab')
+    engine.select('workspace_inner', 2)
+    report_view:update(0, 0)
+    finish(assert(disk.active.buff_legacy), legacy)
+    report_view:update(0, 0)
+    pump()
+    local function assert_legacy()
+        assert(engine.draw(report_view).columns_frame and row_order() == 'source_category,source_name,event,template_name')
+        assert(label(engine.grid('rows_grid')._widgets[1]) == 'Buff events (legacy recording)')
+        assert(cell(engine.grid('values_grid')._widgets[1], 1) == '2')
+    end
+    assert_legacy()
+
+    engine.click('report_edit')
+    report_view:update(0, 0)
+    local measure = engine.grid('values_grid')._widgets[1]
+    local type_options = measure.content.child_widgets.type_input_widget
+    assert(measure.content.value_template.type == 'max' and type_options.content.selected_id == 'max')
+    engine.click(measure, 'expand_hotspot')
+    engine.logic(measure.name)
+    engine.draw(report_view)
+    assert(engine.drawn[type_options])
+    engine.click(type_options, 'hotspot_count')
+    assert(measure.content.value_template.type == 'count')
+    engine.click(type_options, 'hotspot_max')
+    report_view:update(0, 0)
+    engine.logic('save_button')
+    engine.click('save_button')
+    report_view:update(0, 0)
+    local saved = pdi.report_manager.get_user_reports()[stock.id]
+    assert(saved.dataset_name == stock.dataset_name and saved.values[1].type == 'max'
+        and saved.values[1].label == 'mloc_buff_observed_uptime' and saved.report_type == 'pivot_table')
+    finish(assert(disk.active.power_di))
+    report_view:update(0, 0)
+    pump()
+    assert_legacy()
+    report_view:on_exit()
+    mod.localize = original_localize
+end

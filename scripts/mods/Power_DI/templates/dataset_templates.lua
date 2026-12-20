@@ -431,12 +431,22 @@ local player_abilities = function(data)
     )
 end
 
+local buff_item_slots = {"slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3"}
+local buff_item_types = {WEAPON_MELEE = "mloc_melee_weapon", WEAPON_RANGED = "mloc_ranged_weapon", GADGET = "mloc_curio"}
+
+local function visit_item_buffs(lookups, item, entries, visit, kind)
+    local master_items, traits, templates = lookups.MasterItems, lookups.weapon_trait_templates, lookups.BuffTemplates
+    for _, entry in ipairs(entries or {}) do
+        local definition = master_items and master_items[entry.id]
+        local trait = definition and definition.trait and traits[definition.trait]
+        local id = trait and trait.buffs and next(trait.buffs)
+        local buff = id and templates[id]
+        if buff and buff.name then visit(buff, item, definition, entry, kind) end
+    end
+end
+
 local player_buffs = function(data)
     local profiles, player_items = {}, {}
-    local slots = {"slot_primary", "slot_secondary", "slot_attachment_1", "slot_attachment_2", "slot_attachment_3"}
-    local types = {WEAPON_MELEE = "mloc_melee_weapon", WEAPON_RANGED = "mloc_ranged_weapon", GADGET = "mloc_curio"}
-    local master_items = data.lookup_proxies.MasterItems
-    local traits = data.lookup_proxies.weapon_trait_templates
     local templates = data.lookup_proxies.BuffTemplates
     local talents = data.lookup_proxies.buff_to_talent
     local talent_sources = data.lookup_proxies.talent_sources
@@ -455,35 +465,24 @@ local player_buffs = function(data)
             profiles[key] = profile
             local slot_items, unique_items = {}, {}
             player_items[key] = {slots = slot_items, unique = unique_items}
-            for _, slot_name in ipairs(slots) do
+            for _, slot_name in ipairs(buff_item_slots) do
                 local slot = profile.loadout and profile.loadout[slot_name]
                 local item = slot and slot.__master_item
                 if item then
                     local by_slot = {}
                     slot_items[slot_name] = by_slot
-                    local function add(entries, kind)
-                        for _, entry in ipairs(entries or {}) do
-                            local definition = master_items and master_items[entry.id]
-                            local trait = definition and definition.trait and traits[definition.trait]
-                            local id = trait and trait.buffs and next(trait.buffs)
-                            local buff = id and templates[id]
-                            if buff and buff.name then
-                                local display = kind == "Perk"
-                                    and ItemUtils.trait_description(definition, entry.rarity, entry.value)
-                                    or ItemUtils.display_name(definition)
-                                if kind == "Perk" then display = string.gsub(display, "%%", " percent") end
-                                local value = {item_type = types[item.item_type], item_display_name = item.display_name,
-                                    type = kind, display_name = display, icon = definition.icon}
-                                record_item(by_slot, unique_items, buff.name, value)
-                                local child = buff.child_buff_template
-                                if child and child ~= buff.name then
-                                    record_item(by_slot, unique_items, child, value)
-                                end
-                            end
-                        end
+                    local function add(buff, item, definition, entry, kind)
+                        local display = kind == "Perk" and ItemUtils.trait_description(definition, entry.rarity, entry.value)
+                            or ItemUtils.display_name(definition)
+                        if kind == "Perk" then display = string.gsub(display, "%%", " percent") end
+                        local value = {item_type = buff_item_types[item.item_type], item_display_name = item.display_name,
+                            type = kind, display_name = display, icon = definition.icon}
+                        record_item(by_slot, unique_items, buff.name, value)
+                        local child = buff.child_buff_template
+                        if child and child ~= buff.name then record_item(by_slot, unique_items, child, value) end
                     end
-                    add(item.perks, "Perk")
-                    add(item.traits, "Blessing")
+                    visit_item_buffs(data.lookup_proxies, item, item.perks, add, "Perk")
+                    visit_item_buffs(data.lookup_proxies, item, item.traits, add, "Blessing")
                 end
             end
         end)
@@ -542,6 +541,106 @@ local player_buffs = function(data)
             v.buff_template_name, v.parent_buff_template_name, v.from_talent_name = nil, nil, nil
             v.optional_item_slot_id, v.player_unit_uuid, v.unit_position, v.activation_frame = nil, nil, nil, nil
         end)
+    end):next(function() data:complete_dataset() end)
+end
+
+local function player_buff_uptime(data)
+    local source = data.datasources.PlayerBuffUptime
+    local prefix = source and #source or 0
+    return data:run_builtin(function(data, must_yield)
+        local function positive_finite(value)
+            return type(value) == "number" and value > 0 and value < math.huge
+        end
+        local function nonempty(value)
+            return type(value) == "string" and value ~= ""
+        end
+        local players = {}
+        for i = 1, prefix do
+            if must_yield() then coroutine.yield() end
+            local block = source[i]
+            if block.kind == "block" and nonempty(block.player) and positive_finite(block.observed_seconds) then
+                local player = players[block.player]
+                if not player then
+                    player = {observed = 0, buffs = {}}
+                    players[block.player] = player
+                end
+                player.observed = player.observed + block.observed_seconds
+                if nonempty(block.player_name) then player.name = block.player_name end
+                for template_name, histogram in pairs(block.buffs) do
+                    if must_yield() then coroutine.yield() end
+                    local totals = player.buffs[template_name]
+                    for key, seconds in pairs(histogram) do
+                        if must_yield() then coroutine.yield() end
+                        local level = tonumber(key)
+                        if level and level > 0 and level % 1 == 0 and positive_finite(seconds) then
+                            if not totals then
+                                totals = {highest = 0}
+                                player.buffs[template_name] = totals
+                            end
+                            totals[level] = (totals[level] or 0) + seconds
+                            if level > totals.highest then totals.highest = level end
+                        end
+                    end
+                end
+            end
+        end
+        local lookups, output = data.lookup_proxies, data.dataset
+        local templates, talents, activity_types = lookups.BuffTemplates, lookups.buff_to_talent, lookups.buff_activity_types
+        if next(players) and lookups.MasterItems then
+            local categories
+            local function record(name, category)
+                local previous = categories[name]
+                categories[name] = (previous == nil or previous == category) and category or false
+            end
+            local function add(buff, item)
+                local category = buff_item_types[item.item_type]
+                if not category then return end
+                record(buff.name, category)
+                if buff.child_buff_template then record(buff.child_buff_template, category) end
+            end
+            for _, profile in pairs(data.datasources.PlayerProfiles or {}) do
+                if must_yield() then coroutine.yield() end
+                local player = players[profile.character_id]
+                if player and profile.loadout then
+                    categories = player.item_categories or {}
+                    player.item_categories = categories
+                    for _, slot_name in ipairs(buff_item_slots) do
+                        local slot = profile.loadout[slot_name]
+                        local item = slot and slot.__master_item
+                        if item then
+                            visit_item_buffs(lookups, item, item.perks, add)
+                            visit_item_buffs(lookups, item, item.traits, add)
+                        end
+                    end
+                end
+            end
+        end
+        for id, player in pairs(players) do
+            if must_yield() then coroutine.yield() end
+            for name, bins in pairs(player.buffs) do
+                local template = templates and templates[name]
+                local label = template and template.display_title
+                if not nonempty(label) then label = template and template.title end
+                if not nonempty(label) then label = name:gsub("_", " ") end
+                local gear = player.item_categories and player.item_categories[name]
+                local talent = (talents and talents[name]) or (template and template.buff_category == "talents")
+                local activity_type = activity_types and activity_types[name] or "unknown"
+                -- Uptime merges same-template stacks; conflicting sources cannot be split afterwards.
+                local category = gear == nil and talent and "Talent" or gear and not talent and gear or "Generic"
+                local active = 0
+                for level = bins.highest, 1, -1 do
+                    if must_yield() then coroutine.yield() end
+                    active = active + (bins[level] or 0)
+                    output[#output + 1] = {
+                        player = id, player_name = player.name, template_name = name, buff_label = label,
+                        source_category = category,
+                        buff_activity_type = activity_type,
+                        stack_level = level, active_seconds = active, observed_seconds = player.observed,
+                        uptime = math.min(active / player.observed, 1),
+                    }
+                end
+            end
+        end
     end):next(function() data:complete_dataset() end)
 end
 
@@ -749,6 +848,25 @@ dataset_templates = {
             event = "string",
             time = "number",
         }
+    },
+    player_buff_uptime = {
+        name = "mloc_dataset_player_buff_uptime",
+        dataset_function = player_buff_uptime,
+        uses_game_build = true,
+        uses_master_items = true,
+        required_datasources = {"PlayerBuffUptime", "PlayerProfiles"},
+        legend = {
+            player = "player",
+            player_name = "string",
+            template_name = "string",
+            buff_label = "string",
+            source_category = "string",
+            buff_activity_type = "string",
+            stack_level = "number",
+            active_seconds = "number",
+            observed_seconds = "number",
+            uptime = "number",
+        },
     },
 }
 

@@ -3,7 +3,7 @@ local PDI
 local dataset_manager = {}
 
 dataset_manager.registered_datasets = {}
-local function_set, must_yield, is_array
+local function_set, run_builtin, must_yield, is_array
 local publications = setmetatable({}, {__mode = "k"})
 local builtin_datasets = {}
 local BUILTIN_CACHE_FORMAT, CUSTOM_CACHE_FORMAT = "pdi-audit-1:", "pdi-audit-2:"
@@ -287,6 +287,7 @@ local function new_request(session, template, force, promise, token)
     for name, fn in pairs(function_set) do
         data[name] = fn
     end
+    if builtin_datasets[template.name] then data.run_builtin = run_builtin end
     return data
 end
 
@@ -456,6 +457,10 @@ local function schedule(self, fn, ...)
     local promise = PDI.coroutine_manager.new(fn, self.timing, self.request_current, self, ...)
     promise:catch(function(err) reject_request(self, err) end)
     return promise
+end
+
+run_builtin = function(self, fn)
+    return schedule(self, fn, must_yield)
 end
 
 --Function to append the dataset with a datasource, returns a promise, uses coroutines--

@@ -475,7 +475,11 @@ local function persist_entry(session, run)
         return write_base(run.fallback, "session_fallback")
     end
     if not header and not run.base_written and not run.prefix then
-        return write_base({info = info, datasources = {}, checkpoint_id = session.checkpoint_id}, "checkpoint_base")
+        local sources = {}
+        local uptime = session.datasources.PlayerBuffUptime
+        -- The base may be read if the game stops before a first checkpoint commits.
+        if uptime and uptime[1] then sources.PlayerBuffUptime = {uptime[1]} end
+        return write_base({info = info, datasources = sources, checkpoint_id = session.checkpoint_id}, "checkpoint_base")
     end
     return publish()
 end

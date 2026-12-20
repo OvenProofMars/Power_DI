@@ -1,3 +1,6 @@
+local mod = get_mod("Power_DI")
+local stock_buff_report = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\stock_buff_report]])
+
 -- Legacy predicates and measures are saved as display strings, not localization keys.
 local labels = {
     {player = "Player", charge = "Charge used", damage = "Damage", received = "Damage received",
@@ -73,6 +76,16 @@ return function(saved, builtins, clone)
     local defense = builtins.player_defense_report
     local shots_blocked = builtins.player_shots_blocked_report
     for _, report in pairs(saved) do
+        if stock_buff_report.matches_legacy(report) then
+            local uptime = stock_buff_report.uptime
+            report.dataset_name = uptime.dataset_name
+            report.rows, report.columns = clone(uptime.rows), clone(uptime.columns)
+            report.values, report.filters = clone(uptime.values), clone(uptime.filters)
+            changed = true
+        elseif stock_buff_report.matches_previous_uptime(report) then
+            report.rows = clone(stock_buff_report.uptime.rows)
+            changed = true
+        end
         local spec = legacy[report.template_name]
         local filters = report.filters
         local is_attack = report.template_name == "mloc_attack_report"

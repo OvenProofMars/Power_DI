@@ -438,6 +438,11 @@ return {
 		["zh-cn"] = "计数",
 		["zh-tw"] = "計數",
 	},
+	mloc_edit_item_type_max = {
+		en = "Maximum",
+		["zh-cn"] = "最大值",
+		["zh-tw"] = "最大值",
+	},
 	mloc_edit_item_formula = {
 		en = "Formula:",
 		["zh-cn"] = "公式：",
@@ -556,6 +561,11 @@ return {
 		en = "Player buffs",
 		["zh-cn"] = "玩家状态效果",
 		["zh-tw"] = "玩家狀態效果",
+	},
+	mloc_dataset_player_buff_uptime = {
+		en = "Player buff uptime",
+		["zh-cn"] = "玩家状态效果覆盖率",
+		["zh-tw"] = "玩家狀態效果覆蓋率",
 	},
 
 	--Custom lookup table values
@@ -851,6 +861,66 @@ return {
 		en = "Buff events",
 		["zh-cn"] = "状态效果事件",
 		["zh-tw"] = "狀態效果事件",
+	},
+	mloc_buff_events_legacy = {
+		en = "Buff events (legacy recording)",
+		["zh-cn"] = "状态效果事件（旧版记录）",
+		["zh-tw"] = "狀態效果事件（舊版記錄）",
+	},
+	mloc_buff_observed_uptime = {
+		en = "Buff uptime (%% of observed gameplay)",
+		["zh-cn"] = "状态效果覆盖率（占已观测游戏时间的百分比）",
+		["zh-tw"] = "狀態效果覆蓋率（占已觀測遊戲時間的百分比）",
+	},
+	mloc_buff_stack_threshold = {
+		en = "Stack %d+",
+		["zh-cn"] = "%d 层及以上",
+		["zh-tw"] = "%d 層及以上",
+	},
+	mloc_buff_no_uptime = {
+		en = "No buff uptime observed",
+		["zh-cn"] = "未观测到状态效果",
+		["zh-tw"] = "未觀測到狀態效果",
+	},
+	Talent = {
+		en = "Talent",
+		["zh-cn"] = "天赋",
+		["zh-tw"] = "天賦",
+	},
+	Generic = {
+		en = "Generic",
+		["zh-cn"] = "通用",
+		["zh-tw"] = "通用",
+	},
+	buff_activity_type = {
+		en = "Activity type",
+		["zh-cn"] = "激活类型",
+		["zh-tw"] = "啟用類型",
+	},
+	mloc_buff_activity_passive = {
+		en = "Passive",
+		["zh-cn"] = "被动常驻",
+		["zh-tw"] = "被動常駐",
+	},
+	mloc_buff_activity_timed_or_proc = {
+		en = "Timed / proc",
+		["zh-cn"] = "限时／触发",
+		["zh-tw"] = "限時／觸發",
+	},
+	mloc_buff_activity_conditional = {
+		en = "Conditional",
+		["zh-cn"] = "条件激活",
+		["zh-tw"] = "條件啟用",
+	},
+	mloc_buff_activity_unknown = {
+		en = "Unknown",
+		["zh-cn"] = "未知",
+		["zh-tw"] = "未知",
+	},
+	stack_level = {
+		en = "Stack level",
+		["zh-cn"] = "叠加层数",
+		["zh-tw"] = "疊加層數",
 	},
 	mloc_player_shots_blocked = {
 		en = "Player shots blocked",

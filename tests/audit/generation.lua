@@ -381,14 +381,30 @@ end
 
 package.loaded['scripts/settings/equipment/weapon_traits/weapon_trait_templates'] = {
     known_trait = {buffs = {known_buff = true}}, orphan_trait = {buffs = {unknown_template = true}},
+    gear_trait = {buffs = {gear_buff = true}}, ranged_trait = {buffs = {ranged_buff = true}},
 }
 package.loaded['scripts/settings/buff/buff_templates'] = {
-    known_buff = {name = 'known_buff', buff_category = 'talents', child_buff_template = 'child_buff'},
-    child_buff = {name = 'child_buff', buff_category = 'talents'},
+    known_buff = {name = 'known_buff', buff_category = 'talents', child_buff_template = 'child_buff',
+        display_title = 'loc_same_buff', title = 'not the display title'},
+    child_buff = {name = 'child_buff', buff_category = 'talents', display_title = '', title = 'loc_same_buff'},
+    gear_buff = {name = 'gear_buff', child_buff_template = 'gear_child'},
+    gear_child = {name = 'gear_child'},
+    ranged_buff = {name = 'ranged_buff'},
+    gadget_stamina_regeneration = {class_name = 'buff', buff_category = 'gadget', stat_buffs = {stamina = 0.2}},
+    player_toughness_node_buff_medium_4 = {class_name = 'buff', stat_buffs = {toughness = 15}},
+    triggered = {class_name = 'server_only_proc_buff'},
+    finite = {class_name = 'buff', duration = 5, check_active_func = function() return true end},
+    conditional = {class_name = 'buff', conditional_stat_buffs_func = function() return true end},
+    aura = {class_name = 'buff', stat_buffs = {damage = 0.1}},
+    no_grant = {class_name = 'buff', stat_buffs = {damage = 0.1}},
+    scripted = {class_name = 'buff', buff_category = 'gadget', stat_buffs = {stamina = 0.1},
+        update_func = function() end},
 }
 package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {
     fixture_archetype = {
         fixture_talent = {buff_template_name = 'known_buff', display_name = 'joined talent'},
+        toughness = {passive = {buff_template_name = 'player_toughness_node_buff_medium_4'}},
+        damage_aura = {coherency = {buff_template_name = 'aura', is_aura = true}},
         recorded_talent = {display_name = 'Recorded talent', icon = 'recorded_icon'},
         shared_talent = {display_name = 'First label'},
     },
@@ -609,7 +625,8 @@ buffs.fixture_tick = {damage_template = damage_profiles.fixture_tick}
 buffs.fixture_channel = {interval_attack_damage_profile = damage_profiles.fixture_channel}
 buffs.fixture_improved_channel = {interval_attack_damage_profile = damage_profiles.fixture_improved_channel}
 
-local items = {known = {trait = 'known_trait'}, unknown = {trait = 'unknown_trait'}, orphan = {trait = 'orphan_trait'}}
+local items = {known = {trait = 'known_trait'}, unknown = {trait = 'unknown_trait'}, orphan = {trait = 'orphan_trait'},
+    gear = {trait = 'gear_trait'}, ranged = {trait = 'ranged_trait'}}
 local cached_items, item_version
 item_version = 'initial'
 pdi.save_manager = {save = function() end}
@@ -747,10 +764,86 @@ for _, key in ipairs({'player_suppression', 'blocked_attacks', 'slot_events', 'p
     end
 end
 
+do
+    local template = datasets.registered_datasets[builtins.player_buff_uptime.name]
+    local archive = session('uptime-prefix')
+    local function block(player, name, observed, bins)
+        return {kind = 'block', player = player, player_name = name, observed_seconds = observed,
+            buffs = bins and {stable_template = bins} or {}}
+    end
+    local source = {
+        {kind = 'capture_start'},
+        block('first', 'Old name', 40, {['1'] = 30, ['0'] = 700, ['1.5'] = 700, bad = 700}),
+        block('first', 'First', 30, {['2'] = 20, ['3'] = math.huge, ['4'] = 0, ['5'] = -1}),
+        block('first', '', 30),
+        block('other', 'Other', 40, {['3'] = 8}),
+        block('neither', 'Neither', 0, {['1'] = 99}),
+        block('neither', 'Neither', 0 / 0, {['1'] = 99}),
+        block('neither', 'Neither', math.huge, {['1'] = 99}),
+    }
+    archive.datasources.PlayerBuffUptime = source
+    local request = fixture.observe(datasets.generate_dataset(archive, template, false))
+    fixture.pump() -- Schedule the immutable prefix before appending.
+    source[#source + 1] = block('first', 'Appended', 100, {['1'] = 100})
+    pump(request)
+    assert(not request.error and #request.value[1] == 5)
+    local levels = {first = {}, other = {}}
+    for _, row in ipairs(request.value[1]) do
+        assert(row.template_name == 'stable_template' and row.buff_label == 'stable template')
+        levels[row.player][row.stack_level] = row
+    end
+    assert(levels.first[1].active_seconds == 50 and levels.first[1].observed_seconds == 100
+        and levels.first[1].uptime == 0.5 and levels.first[1].player_name == 'First')
+    assert(levels.first[2].active_seconds == 20 and levels.first[2].uptime == 0.2)
+    for i = 1, 3 do
+        local row = levels.other[i]
+        assert(row.active_seconds == 8 and row.observed_seconds == 40 and row.uptime == 0.2)
+    end
+    local absent = session('uptime-missing')
+    local missing = fixture.observe(datasets.generate_dataset(absent, template, false))
+    pump(missing)
+    assert(not missing.error and not next(missing.value[1]))
+
+    local eligible = true
+    local cancelled = fixture.observe(datasets.generate_dataset(archive, template, true, nil,
+        function() return eligible end))
+    fixture.pump(); coroutines.update(); fixture.pump()
+    assert(not cancelled.done)
+    eligible = false
+    pump(cancelled)
+    assert(cancelled.error == coroutines.cancelled and archive.datasets[template.name] == request.value[1])
+
+    local report = {id = 'live-uptime', dataset_name = template.name, columns = {'player'}, rows = {},
+        values = {{field_name = 'active_seconds', type = 'sum', label = 'Seconds', visible = true}}}
+    local live = session('live-uptime')
+    local live_source = {{kind = 'capture_start'}}
+    live.datasources.PlayerBuffUptime = live_source
+    local capture = pdi.datasource_manager.player_buff_uptime_capture
+    local is_active, flush = capture.is_active, capture.flush
+    capture.is_active = function(owner) return owner == live end
+    capture.flush = function(owner)
+        assert(owner == live)
+        live_source[#live_source + 1] = block('first', 'First', 10, {['1'] = 5})
+    end
+    for i = 1, 2 do
+        local generated = fixture.observe(reports.generate_report(live, report, false))
+        pump(generated)
+        assert(not generated.error and not generated.value[2])
+        assert(generated.value[1].values_as_rows[1].values[1] == i * 5)
+    end
+    capture.is_active, capture.flush = is_active, flush
+end
+
 local function stock_report(name, id)
     local template = reports.get_report_template(name)
     template.id = id
     return template
+end
+
+local function legacy_buff_report(id)
+    local report = utilities.safe_clone(fixture.load('modules/stock_buff_report.lua').legacy)
+    report.id = id
+    return report
 end
 
 local function generate_report(session, template, cache_hit)
@@ -759,6 +852,172 @@ local function generate_report(session, template, cache_hit)
     assert(not generated.error, template.name or template.id)
     assert(generated.value[2] == cache_hit, template.id .. ': unexpected cache status')
     return generated.value[1].data
+end
+
+do
+    local original_localize = mod.localize
+    local strings = fixture.load('Power_DI_localization.lua')
+    function mod:localize(key, ...)
+        local entry = strings[key]
+        return entry and string.format(entry.en, ...) or original_localize(self, key, ...)
+    end
+    local template = stock_report('mloc_player_buffs_report', 'buff-uptime')
+    template.template_name, template.name = template.name, 'My buff report'
+    local archive = session('uptime-pivot')
+    local function gear(item_type, id)
+        return {__master_item = {item_type = item_type, traits = {{id = id}}}}
+    end
+    archive.datasources.PlayerProfiles = {
+        unit = {character_id = 'alpha', name = 'Saved Alpha', loadout = {
+            slot_primary = gear('WEAPON_MELEE', 'gear'), slot_secondary = gear('WEAPON_RANGED', 'ranged'),
+        }},
+        other = {character_id = 'beta', loadout = {
+            slot_attachment_1 = gear('GADGET', 'gear'), slot_attachment_2 = gear('GADGET', 'gear'),
+        }},
+        remote = {character_id = 'remote', name = 'Remote', loadout = {slot_attachment_1 = gear('GADGET', 'gear')}},
+    }
+    local source = {
+        {kind = 'capture_start'},
+        {kind = 'block', player = 'alpha', player_name = 'Alpha', observed_seconds = 50, buffs = {
+            known_buff = {['1'] = 30, ['2'] = 20}, child_buff = {['1'] = 12}, deep_buff = {['10'] = 5},
+            gear_buff = {['1'] = 3}, ranged_buff = {['1'] = 4},
+        }},
+        {kind = 'block', player = 'alpha', observed_seconds = 50, buffs = {}},
+        {kind = 'block', player = 'beta', player_name = 'Beta', observed_seconds = 20, buffs = {
+            known_buff = {['1'] = 5},
+            gear_child = {['1'] = 4},
+        }},
+    }
+    archive.datasources.PlayerBuffUptime = source
+    local data = generate_report(archive, template, false)
+    local report = archive.reports[template.id]
+    local heading = report.values_as_rows[1]
+    assert(heading.name == 'mloc_buff_observed_uptime' and not next(heading.values))
+    assert(#report.columns == 2 and report.columns[1].key == 'alpha' and report.columns[2].key == 'beta'
+        and report.columns[2].player_name == 'Beta')
+    assert(data.child_columns.alpha.values[1] == nil and data.child_columns.beta.values[1] == nil)
+    local rows = {}
+    for _, category in ipairs(heading.children) do
+        assert(not next(category.values))
+        for _, activity in ipairs(category.children) do
+            assert(activity.key == 'unknown' and activity.name == 'Unknown' and not next(activity.values))
+            for _, row in ipairs(activity.children) do rows[row.key] = row end
+        end
+    end
+    local function unknown_buffs(pivot, category)
+        return pivot.child_rows[category].child_rows.unknown.child_rows
+    end
+    assert(unknown_buffs(data, 'mloc_melee_weapon').gear_buff.child_columns.alpha.values[1] == '3.0%')
+    assert(unknown_buffs(data, 'mloc_ranged_weapon').ranged_buff.child_columns.alpha.values[1] == '4.0%')
+    assert(unknown_buffs(data, 'mloc_curio').gear_child.child_columns.beta.values[1] == '20.0%')
+    assert(unknown_buffs(data, 'Generic').deep_buff and unknown_buffs(data, 'Talent').known_buff)
+    local stacked, solo, deep = rows.known_buff, rows.child_buff, rows.deep_buff
+    assert(stacked.name == 'loc_same_buff' and solo.name == stacked.name and stacked.key ~= solo.key)
+    assert(stacked.values[1] == '50.0%' and stacked.values[2] == '25.0%')
+    assert(stacked.children[1].name == 'Stack 1+' and stacked.children[1].values[1] == '50.0%')
+    assert(stacked.children[2].name == 'Stack 2+' and stacked.children[2].values[1] == '20.0%'
+        and stacked.children[2].values[2] == '—')
+    assert(not solo.children and solo.values[1] == '12.0%' and solo.values[2] == '—'
+        and unknown_buffs(data, 'Talent').child_buff.child_rows['~n1'])
+    assert(deep.name == 'deep buff' and deep.children[2].name == 'Stack 2+' and deep.children[10].name == 'Stack 10+')
+    assert(deep.children[8].values[1] == '5.0%')
+    generate_report(archive, template, true)
+
+    local custom = utilities.safe_clone(template)
+    custom.id = 'custom-uptime'
+    custom.rows = {'template_name', 'stack_level'}
+    custom.filters[2] = 'arg1.template_name = "child_buff"'
+    generate_report(archive, custom, false)
+    local custom_report = archive.reports[custom.id]
+    assert(#custom_report.rows == 1 and custom_report.rows[1].key == 'child_buff'
+        and custom_report.rows[1].name == 'loc_same_buff' and custom_report.rows[1].children[1].name == 'Stack 1+')
+
+    local old = session('legacy-buff-pivot')
+    old.datasources.PlayerProfiles = archive.datasources.PlayerProfiles
+    old.datasources.PlayerBuffExtension = {{unit_uuid = 'unit', event = 'add_buff'},
+        {unit_uuid = 'unit', event = 'remove_buff'}}
+    local legacy_data = generate_report(old, template, false)
+    local legacy = old.reports[template.id]
+    assert(legacy_data.child_columns.alpha.values[1] == '2' and legacy.values_as_rows[1].name == 'mloc_buff_events_legacy')
+    assert(legacy.template.id == template.id and legacy.template.name == template.name
+        and legacy.template.template_name == template.template_name
+        and legacy.template.rows[1] == 'source_category')
+    assert(template.rows[1] == 'source_category' and template.values[1].type == 'max')
+    generate_report(old, template, true)
+    old.datasources.PlayerBuffUptime = {}
+    generate_report(old, template, true)
+    assert(reports.effective_template(old, custom) == custom)
+
+    -- Same archive object, different append prefix after recovery.
+    old.datasources.PlayerBuffUptime = source
+    datasets.invalidate_session(old)
+    local recovered = generate_report(old, template, false)
+    assert(old.reports[template.id] ~= legacy and old.reports[template.id].values_as_rows[1].name == heading.name)
+    assert(unknown_buffs(recovered, 'Talent').known_buff.child_columns.alpha.values[1] == '50.0%')
+
+    archive.datasources.PlayerProfiles.conflict = {character_id = 'alpha',
+        loadout = {slot_attachment_1 = gear('GADGET', 'gear')}}
+    datasets.invalidate_session(archive)
+    local ambiguous = generate_report(archive, template, false)
+    assert(not ambiguous.child_rows.mloc_melee_weapon
+        and unknown_buffs(ambiguous, 'Generic').gear_buff.child_columns.alpha.values[1] == '3.0%')
+
+    for i, no_data in ipairs({{}, {{kind = 'block', player = 'remote', observed_seconds = 0, buffs = {}}}}) do
+        table.insert(no_data, 1, {kind = 'capture_start'})
+        local empty = session('uptime-empty-' .. i)
+        empty.datasources.PlayerBuffExtension = old.datasources.PlayerBuffExtension
+        empty.datasources.PlayerBuffUptime = no_data
+        generate_report(empty, template, false)
+        local pivot = empty.reports[template.id]
+        assert(#pivot.rows == 0 and #pivot.columns == 0 and pivot.values_as_rows[1].name == 'mloc_buff_no_uptime')
+    end
+    local activity_archive = session('uptime-activity')
+    local expected = {
+        gadget_stamina_regeneration = 'passive',
+        player_toughness_node_buff_medium_4 = 'passive',
+        triggered = 'timed_or_proc', finite = 'timed_or_proc',
+        conditional = 'conditional', aura = 'conditional',
+        no_grant = 'unknown', missing_template = 'unknown', scripted = 'unknown',
+    }
+    local histogram = {}
+    for name in pairs(expected) do histogram[name] = {['1'] = 10} end
+    activity_archive.datasources.PlayerBuffUptime = {
+        {kind = 'capture_start'},
+        {kind = 'block', player = 'alpha', observed_seconds = 10, buffs = histogram},
+    }
+    local activity_report = utilities.safe_clone(template)
+    activity_report.id = 'uptime-activity'
+    activity_report.rows = {'buff_activity_type', 'template_name'}
+    activity_report.filters[2] = 'arg1.buff_activity_type ~ "passive"'
+    local filtered = generate_report(activity_archive, activity_report, false)
+    local categorized = activity_archive.datasets[template.dataset_name]
+    assert(#categorized == table.size(expected))
+    for _, row in ipairs(categorized) do
+        assert(row.buff_activity_type == expected[row.template_name] and row.uptime == 1)
+        if row.buff_activity_type ~= 'passive' then
+            assert(filtered.child_rows[row.buff_activity_type].child_rows[row.template_name])
+        end
+    end
+    assert(not filtered.child_rows.passive)
+    local labels = {timed_or_proc = 'Timed / proc', conditional = 'Conditional', unknown = 'Unknown'}
+    for _, row in ipairs(activity_archive.reports[activity_report.id].rows) do assert(row.name == labels[row.key]) end
+    mod.localize = original_localize
+end
+
+do
+    local function row(group, damage) return {group = group, damage = damage, player = 'player'} end
+    local archive = session('max-nil', {
+        row('early_nil'), row('early_nil', -9), row('early_nil', -4),
+        row('late_nil', -6), row('late_nil', -8), row('late_nil'),
+        row('all_nil'), row('all_nil'),
+    }, {})
+    local report = {id = 'maximum', dataset_name = template.name, columns = {'player'}, rows = {'group'},
+        values = {{field_name = 'damage', type = 'max', label = 'Damage', visible = true, format = 'number'}}}
+    local data = generate_report(archive, report, false)
+    assert(data.child_columns.player.values[1] == '-4')
+    assert(data.child_rows.early_nil.child_columns.player.values[1] == '-4')
+    assert(data.child_rows.late_nil.child_columns.player.values[1] == '-6')
+    assert(data.child_rows.all_nil.child_columns.player.values[1] == '—')
 end
 
 do
@@ -780,7 +1039,7 @@ do
     }
     sources.add_datasources(archive)
     datasets.prepare_session(archive); reports.prepare_session(archive)
-    local template = stock_report('mloc_player_buffs_report', 'buff-slots')
+    local template = legacy_buff_report('buff-slots')
     template.rows = {'source_item_name'}
     local pivot = generate_report(archive, template, false)
     local rows = archive.datasets[template.dataset_name]
@@ -817,7 +1076,7 @@ do
     }
     sources.add_datasources(archive)
     datasets.prepare_session(archive); reports.prepare_session(archive)
-    local template = stock_report('mloc_player_buffs_report', 'buff-identity')
+    local template = legacy_buff_report('buff-identity')
     template.rows = {'template_name', 'parent_template_name'}
     local initial = generate_report(archive, template, false)
     local rows = archive.datasets[template.dataset_name]
@@ -862,7 +1121,7 @@ do
     }
     sources.add_datasources(archive)
     datasets.prepare_session(archive); reports.prepare_session(archive)
-    local template = stock_report('mloc_player_buffs_report', 'buff-talent')
+    local template = legacy_buff_report('buff-talent')
     local pivot = generate_report(archive, template, false)
     local rows = archive.datasets[template.dataset_name]
     for i, expected in ipairs({'Recorded talent', 'Recorded talent', 'perk', 'perk',
@@ -907,7 +1166,7 @@ for _, template in ipairs(stock_templates) do generate_report(enriched, template
 generate_report(s, report, true)
 
 do
-    local buff_report = stock_report('mloc_player_buffs_report', 'buff-item-refresh')
+    local buff_report = legacy_buff_report('buff-item-refresh')
     buff_report.rows = {'source_name'}
     local before = generate_report(enriched, buff_report, false)
     assert(before.child_rows.perk.child_columns.id.values[1] == '1')
@@ -1368,6 +1627,39 @@ do
     saved.p1_mixed.values[3].label = '击杀'
     saved.p1_type.report_type = 'table'
     saved.p1_en.id, saved.p1_en.name, saved.p1_en.rows = 'p1_en', 'Renamed P1', {'defender_type'}
+    saved.previous_uptime = stock_report('mloc_player_buffs_report', 'previous_uptime')
+    saved.previous_uptime.template_name = saved.previous_uptime.name
+    saved.previous_uptime.name, saved.previous_uptime.rows = 'Previously saved', {'template_name', 'stack_level'}
+    saved.categorized_uptime = utilities.safe_clone(saved.previous_uptime)
+    saved.categorized_uptime.id = 'categorized_uptime'
+    table.insert(saved.categorized_uptime.rows, 1, 'source_category')
+    saved.custom_uptime = utilities.safe_clone(saved.previous_uptime)
+    saved.custom_uptime.filters[2] = 'uptime > 0.1'
+    local buff_labels = {'Buff events', '状态效果事件', '狀態效果事件', 'mloc_buff_events'}
+    for i, label in ipairs(buff_labels) do
+        local id = 'buff_' .. i
+        local entry = legacy_buff_report(id)
+        entry.template_name, entry.name, entry.note = entry.name, 'Renamed ' .. i, 'kept'
+        entry.values[1].label = label
+        if i % 2 == 0 then entry.stock_filter_migration = 1 end
+        saved[id] = entry
+    end
+    local custom_buffs = {
+        rows = function(t) t.rows[1], t.rows[2] = t.rows[2], t.rows[1] end,
+        sparse = function(t) t.rows[5], t.rows[4] = t.rows[4], nil end,
+        columns = function(t) t.columns[2] = 'event' end,
+        filter = function(t) t.filters[1] = 'player ~ nil and true' end,
+        measure = function(t) t.values[1].visible = false end,
+        override = function(t) t.filter_function_string = 'return false' end,
+        name = function(t) t.template_name = 'custom_template' end,
+        type = function(t) t.report_type = 'table' end,
+    }
+    for key, edit in pairs(custom_buffs) do
+        local entry = utilities.safe_clone(saved.buff_1)
+        edit(entry)
+        saved['buff_' .. key] = entry
+        custom_buffs[key] = utilities.hash(entry)
+    end
     local shots = reports.get_report_template('mloc_player_shots_blocked_report')
     local old_shots_filter = 'attack_result = "friendly_fire" and damage = 0 and defender_name ~ nil'
     saved.shots = old(shots.name, shots.dataset_name, old_shots_filter, shots.values)
@@ -1410,6 +1702,25 @@ do
     local ability_template = stock_report('mloc_player_abilities_report', 'charges')
     for _, key in ipairs({'en', 'cn', 'tw'}) do
         assert(saved[key].filters[1] == ability_template.filters[1] and saved[key].stock_filter_migration == 1)
+    end
+    local uptime_template = reports.get_report_template('mloc_player_buffs_report')
+    for _, key in ipairs({'previous_uptime', 'categorized_uptime'}) do
+        assert(saved[key].id == key and saved[key].name == 'Previously saved'
+            and table.concat(saved[key].rows, ',') == 'source_category,buff_activity_type,template_name,stack_level')
+    end
+    assert(saved.custom_uptime.rows[1] == 'template_name' and saved.custom_uptime.filters[2] == 'uptime > 0.1')
+    for i in ipairs(buff_labels) do
+        local id = 'buff_' .. i
+        local entry = saved[id]
+        assert(entry.id == id and entry.name == 'Renamed ' .. i and entry.note == 'kept')
+        assert(entry.dataset_name == uptime_template.dataset_name)
+        for _, field in ipairs({'columns', 'rows', 'filters', 'values'}) do
+            assert(utilities.hash(entry[field]) == utilities.hash(uptime_template[field])
+                and entry[field] ~= saved['buff_' .. (i % #buff_labels + 1)][field])
+        end
+    end
+    for key, expected in pairs(custom_buffs) do
+        assert(utilities.hash(saved['buff_' .. key]) == expected)
     end
     local reopened = fixture.load('modules/report_manager.lua')
     pdi.report_manager = reopened

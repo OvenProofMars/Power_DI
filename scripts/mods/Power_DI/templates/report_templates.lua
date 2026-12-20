@@ -1,4 +1,5 @@
 local mod = get_mod("Power_DI")
+local stock_buff_report = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\stock_buff_report]])
 
 local report_templates
 
@@ -238,24 +239,7 @@ report_templates = {
         },
         filters = {'arg1.event_type = "mloc_ability_charge_used" and arg1.player ~ nil'},
     },
-    player_buffs_report = {
-        name = "mloc_player_buffs_report",
-        --label = "Player buffs report",
-        dataset_name = "mloc_dataset_player_buffs",
-        report_type = "pivot_table",
-        columns = {"player"},
-        rows = {"source_category", "source_name", "event", "template_name"},
-        values = {
-            {
-                field_name = "player",
-                type = "count",
-                label = mod:localize("mloc_buff_events"),
-                visible = true,
-                format = "number"
-            },
-        },
-        filters = {"player ~ nil"},
-    },
+    player_buffs_report = stock_buff_report.uptime,
 }
 
 return report_templates

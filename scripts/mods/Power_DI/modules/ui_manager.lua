@@ -384,6 +384,10 @@ local function get_dropdown_options(dropdown_name)
             id = "count",
             display_name = mod:localize("mloc_edit_item_type_count")
         },
+        {
+            id = "max",
+            display_name = mod:localize("mloc_edit_item_type_max")
+        },
     }
 
     options_lookup.value_formats = {
@@ -2196,14 +2200,14 @@ local function generate_scenegraph (scenegraph_name, widgets, widgets_by_name)
             parent = "values_pivot",
             vertical_alignment = "top",
             horizontal_alignment = "left",
-            size = {block_size[1] - sizes.padding - sizes.scrollbar_width,5*sizes.header_3_height+ 5*sizes.padding_half},
+            size = {block_size[1] - sizes.padding - sizes.scrollbar_width, 6*(sizes.header_3_height + sizes.padding_half)},
             position = {0,0},
         },
         values_item_settings = {
             parent = "values_item_expanded",
             vertical_alignment = "bottom",
             horizontal_alignment = "center",
-            size = {block_size[1] - sizes.padding - sizes.scrollbar_width, 4*sizes.header_3_height+ 4*sizes.padding_half},
+            size = {block_size[1] - sizes.padding - sizes.scrollbar_width, 5*(sizes.header_3_height + sizes.padding_half)},
             position = {0,0},
         },
         values_item_setting = {
@@ -2611,7 +2615,9 @@ local function update_grids(dt, t)
 end
 --Function to create a temporary report template
 local function generate_temp_report_template()
-    local temp_report_template = PDI.utilities.safe_clone(user_reports[selected_report_id])
+    local saved_template = user_reports[selected_report_id]
+    local effective = PDI.report_manager.effective_template(loaded_session, saved_template)
+    local temp_report_template = PDI.utilities.safe_clone(effective)
     local grid_settings = scenegraphs_data.report_rows_order.grids.report_rows_order
     if not grid_settings then
         return temp_report_template
@@ -3001,6 +3007,8 @@ local function handle_edit_mode()
         local data_filter_input_widget = scenegraph_settings.widgets_by_name.data_filter_input
         local data_filter_string = data_filter_input_widget.content.input_text
         local baseline = edit_mode_cache.filter_baseline
+        -- The editor dropdown uses a localization key; preserve the saved report type.
+        if baseline and baseline.report_type then report_template.report_type = baseline.report_type end
         if baseline and data_filter_string == edit_mode_cache.original_filter_text then
             report_template.filters = PDI.utilities.safe_clone(baseline.filters or {})
             report_template.filter_function_string = baseline.filter_function_string
@@ -5254,14 +5262,14 @@ ui_manager.setup_report_rows_order = function()
     end
 
     local user_report_template = user_reports[selected_report_id]
-    local report_template_rows = user_report_template.rows
+    local effective = PDI.report_manager.effective_template(loaded_session, user_report_template)
+    local report_template_rows = effective.rows
 
     local widget_templates = {}
 
     for _, row_name in ipairs(report_template_rows) do
         local item_template = get_item_template()
         item_template.name = row_name
-        local test = PDI.utilities.localize(row_name)
         item_template.passes[1].value = PDI.utilities.localize(row_name)
         widget_templates[#widget_templates+1] = item_template 
     end
@@ -5618,7 +5626,7 @@ ui_manager.setup_pivot_table = function(session)
                     player_profile = PDI.utilities.safe_clone(profile)
                 end
             end
-            column_name = player_profile and player_profile.name or column_name
+            column_name = player_profile and player_profile.name or column_settings.player_name or column_name
             item_template = get_player_columns_item_template()
             max_item_width = scenegraph.columns_item_player_name.size[1] - 0.5*(scenegraph.columns_item_player_name.size[2]) - sizes.padding
             local columns_font_size, column_name_text_width = adjusted_font_size(column_name, font_size*2, font_type, max_item_width)
@@ -7227,6 +7235,9 @@ ui_manager.setup_edit_pivot_table = function()
         local scenegraph_settings = scenegraphs_data.edit_pivot_table
         local scenegraph_item = scenegraph_settings.scenegraph[new_scenegraph_id]
         local new_size = table.clone(scenegraph_item.size)
+        if new_expanded_state and not content.child_widgets.type_input_widget then
+            new_size[2] = new_size[2] - sizes.header_3_height - sizes.padding_half
+        end
         widget.size = new_size
 
         local scenegraph = edit_pivot_table_functions.get_scenegraph()
@@ -7405,6 +7416,7 @@ ui_manager.setup_edit_pivot_table = function()
                     change_function = item_drag_change_function,
                     style = {
                         color = gold_color,
+                        vertical_alignment = "top",
                         offset = {0,0,0},
                         default_offset = {0,0,0},
                     },
@@ -7537,6 +7549,30 @@ ui_manager.setup_edit_pivot_table = function()
                 {   value_id = "visible_input_logic",
                     pass_type = "logic",
                 },
+                {   content_id = "type_title",
+                    value_id = "text",
+                    value = mod:localize("mloc_edit_item_type"),
+                    pass_type = "text",
+                    style_id = "type_title",
+                    style = {
+                        text_vertical_alignment = "center",
+                        text_horizontal_alignment = "left",
+                        offset = {sizes.padding,4*(sizes.header_3_height+sizes.padding_half),2},
+                        default_offset = {sizes.padding,0,2},
+                        font_type = font_type,
+                        font_size = font_size,
+                        default_font_size = font_size,
+                        text_color = gold_color,
+                    },
+                    visibility_function = function(content)
+                        local parent = content.parent or content
+                        return parent.is_expanded and parent.child_widgets.type_input_widget ~= nil
+                    end,
+                    scenegraph_id = "values_item_setting_header"
+                },
+                {   value_id = "type_input_logic",
+                    pass_type = "logic",
+                },
         }
         return item_passes
     end
@@ -7630,6 +7666,21 @@ ui_manager.setup_edit_pivot_table = function()
 
         child_widgets.visible_input_widget = visible_input_widget
         parent_widget_content.visible_input_logic = callback(edit_pivot_table_functions.child_widget_logic_function, parent_widget, visible_input_widget)
+
+        if field_type == "number" then
+            local function type_changed(option_id)
+                parent_widget_content.value_template.type = option_id
+            end
+            local type_input = generate_horizontal_options_widget("edit_pivot_table", "values_item_setting_input",
+                get_dropdown_options("value_types"), type_changed, false)
+            type_input.offset = {0,4*base_offset_y}
+            type_input.default_offset = {0,4*base_offset_y}
+            type_input.content.selected_id = parent_widget_content.value_template.type
+            child_widgets.type_input_widget = type_input
+            parent_widget_content.type_input_logic = callback(edit_pivot_table_functions.child_widget_logic_function, parent_widget, type_input)
+        else
+            parent_widget.style.expanded_frame.size_addition = {0,-base_offset_y}
+        end
 
         local renderer_widgets = renderers.offscreen_renderer_3.scenegraphs[scenegraph]
 
@@ -7951,6 +8002,7 @@ ui_manager.setup_edit_pivot_table = function()
             end
             child_widgets.format_input_widget.content.selected_id = value_template.format
             child_widgets.visible_input_widget.content.selected_id = value_template.visible
+            if child_widgets.type_input_widget then child_widgets.type_input_widget.content.selected_id = value_template.type end
     
             edit_pivot_table_functions.add_edit_widget_to_renderer(values_widget, values_renderer_name)
             edit_pivot_table_functions.change_widget_grid(values_widget, values_grid_name)

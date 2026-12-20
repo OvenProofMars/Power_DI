@@ -38,9 +38,11 @@ utilities.init(PDI)
 PDI.datasource_manager = fixture.load('modules/datasource_manager.lua')
 PDI.datasource_manager.registered_datasources = {
     Events = {}, PlayerProfiles = {}, UnitSpawnerManager = {}, AttackReportManager = {}, ClientAttackWounds = {},
+    PlayerBuffUptime = {},
 }
 PDI.datasource_manager.checkpoint_modes = {
     Events = 'append', UnitSpawnerManager = 'keyed', AttackReportManager = 'append', ClientAttackWounds = 'append',
+    PlayerBuffUptime = 'append',
 }
 PDI.dataset_manager = fixture.load('modules/dataset_manager.lua')
 PDI.report_manager = fixture.load('modules/report_manager.lua')
@@ -178,6 +180,21 @@ local function settle_read(result)
 end
 
 local sources = owner.datasources
+local function uptime_block(observed, count, duration)
+    return {kind = 'block', player = 'character', player_name = 'Tess', observed_seconds = observed,
+        buffs = {test_buff = {[tostring(count)] = duration}}}
+end
+sources.PlayerBuffUptime[1] = {kind = 'capture_start'}
+sources.PlayerBuffUptime[2] = uptime_block(40, 2, 20)
+sources.PlayerBuffUptime[3] = uptime_block(25, 1, 15)
+local function assert_uptime_prefix(archive, expected_count)
+    local uptime = archive.datasources.PlayerBuffUptime
+    assert(#uptime == expected_count and uptime[1].kind == 'capture_start')
+    assert(uptime[2].observed_seconds == 40 and uptime[2].buffs.test_buff['2'] == 20
+        and not uptime[2].buffs.test_buff[2])
+    assert(uptime[3].observed_seconds == 25 and uptime[3].buffs.test_buff['1'] == 15)
+    return uptime
+end
 local record_keyed = PDI.datasource_manager.record_keyed
 local large_string = string.rep('chunked ', 20000)
 sources.Events[1] = {id = 'before deadline', message = large_string, data = {[7] = true, empty = {}}}
@@ -211,6 +228,7 @@ local first_manifest, first_pages = writes_until_manifest(1)
 assert(first_pages > 2 and not disk.active.power_di)
 local crashed_files = utilities.safe_clone(disk.files)
 local first_archive = settle_read(fixture.observe(sessions.load_session('A')))
+assert_uptime_prefix(first_archive, 3)
 assert(#first_archive.datasources.Events == 700 and first_archive.datasources.Events[1].message == large_string)
 assert(first_archive.datasources.Events[1].data[7] and next(first_archive.datasources.Events[1].data.empty) == nil)
 assert(first_archive.datasources.UnitSpawnerManager.unit.type == 'first')
@@ -266,6 +284,8 @@ assert(settle_read(fixture.observe(save.init(PDI))) == 'ready')
 owner = sessions.resume_or_create_session()
 assert(settle_read(fixture.observe(sessions.await_recovery(owner))))
 assert(owner.info.resumed and #owner.datasources.Events == 702 and not disk.active.a)
+local resumed_uptime = assert_uptime_prefix(owner, 3)
+resumed_uptime[4] = uptime_block(5, 3, 4)
 local resumed_unit_id = utilities.register_unit(recycled_unit)
 assert(resumed_unit_id ~= original_unit_id and owner.datasources.UnitSpawnerManager[original_unit_id].type == 'before restart')
 record_keyed(owner.datasources, 'UnitSpawnerManager', resumed_unit_id, {type = 'after restart'})
@@ -275,6 +295,8 @@ now = 156
 local resumed_manifest = writes_until_manifest(3)
 assert(resumed_manifest.journal_pages == second_manifest.journal_pages + 1)
 local resumed_archive = settle_read(fixture.observe(sessions.load_session('A')))
+local restored_uptime = assert_uptime_prefix(resumed_archive, 4)
+assert(restored_uptime[4].observed_seconds == 5 and restored_uptime[4].buffs.test_buff['3'] == 4)
 assert(#resumed_archive.datasources.Events == 703 and resumed_archive.datasources.Events[703].id == 'after resume')
 assert(not resumed_archive.datasources.UnitSpawnerManager.unit)
 
@@ -600,6 +622,8 @@ Managers.backend = {interfaces = {master_data = {items_cache = function()
 end}}}
 Managers.time = {has_timer = function() return true end, time = function() return now end}
 Managers.player.player = function() return nil end
+local humans = {}
+Managers.player.human_players = function() return humans end
 local game_mode = {game_mode_name = function() return 'coop' end}
 local function app_pump(dt) advance_frame(dt); mod.update(dt or 0); fixture.pump() end
 local function app_complete(name, data, err)
@@ -646,7 +670,9 @@ now = now + 31
 app_pump()
 app_pump()
 local checkpoint_base = app_complete('c')
-assert(not next(checkpoint_base.data.datasources))
+local base_sources = checkpoint_base.data.datasources
+assert(table.size(base_sources) == 1 and #base_sources.PlayerBuffUptime == 1
+    and base_sources.PlayerBuffUptime[1].kind == 'capture_start')
 local failed_header = app_complete('power_di', nil, 'first header write failed')
 assert(failed_header.data.sessions.C and not next(failed_header.data.checkpoint_banks or {}))
 assert(not app_disk.files.power_di.sessions.C)
@@ -670,13 +696,17 @@ local before_first_manifest = utilities.safe_clone(app_disk.files)
 mod.settings.save_timing = true
 mod.on_setting_changed('save_timing')
 app_pump()
+app_complete(c_prefix .. 'journal_1')
+app_pump()
 app_pump(0.048)
 app_complete(c_prefix .. 'manifest_2')
-assert(#timing_lines == 1 and timing_lines[1]:find('[checkpoint_manifest] ok', 1, true))
-assert(timing_lines[1]:find('prepare=0.25 clone=0.00', 1, true)
-    and timing_lines[1]:find('native_start=0.25', 1, true))
-assert(timing_lines[1]:find('poll_peak=0.25', 1, true) and timing_lines[1]:find('native_close=0.25', 1, true))
-assert(timing_lines[1]:find('token_wait=64.00', 1, true) and timing_lines[1]:find('update_dt_peak=48.00', 1, true))
+local manifest_timing = timing_lines[2]
+assert(#timing_lines == 2 and timing_lines[1]:find('[checkpoint_chunk] ok', 1, true)
+    and manifest_timing:find('[checkpoint_manifest] ok', 1, true))
+assert(manifest_timing:find('prepare=0.25 clone=0.00', 1, true)
+    and manifest_timing:find('native_start=0.25', 1, true))
+assert(manifest_timing:find('poll_peak=0.25', 1, true) and manifest_timing:find('native_close=0.25', 1, true))
+assert(manifest_timing:find('token_wait=64.00', 1, true) and manifest_timing:find('update_dt_peak=48.00', 1, true))
 mod.settings.save_timing = false
 mod.on_setting_changed('save_timing')
 local reads_when_disabled = clock_reads
@@ -685,23 +715,46 @@ assert(not app_disk.active.power_di)
 exit()
 app_complete('c')
 app_complete('power_di')
-assert(clock_reads == reads_when_disabled and #timing_lines == 1)
+assert(clock_reads == reads_when_disabled and #timing_lines == 2)
 
 Managers.state.difficulty = {
     get_initial_challenge = function() return 5 end,
     get_initial_resistance = function() return 5 end,
 }
+local live_unit = {}
+local profile = {character_id = 'measured', name = 'Measured'}
+local player = {player_unit = live_unit, profile = function() return profile end}
+local full_extension = {__class_name = 'PlayerUnitBuffExtension', buffs = function() return {} end}
+Unit = {alive = function(unit) return unit == live_unit end}
+ScriptUnit = {has_extension = function(unit, system)
+    if unit == live_unit and system == 'buff_system' then return full_extension end
+end}
+local function sample_interval()
+    now = now + 0.25
+    app_pump()
+end
+local function assert_finished_uptime(token)
+    local uptime = token.data.datasources.PlayerBuffUptime
+    assert(#uptime == 2 and uptime[1].kind == 'capture_start')
+    assert(uptime[2].player == 'measured' and uptime[2].observed_seconds == 0.25
+        and not next(uptime[2].buffs))
+end
+humans.measured = player
 enter('A')
 app_complete('a')
 local first_index = app_complete('power_di')
 assert(table.concat(first_index.data.sessions_index, ',') == 'oldA,oldB,C,A')
 assert(first_index.data.report_templates.custom.name == 'Custom')
 assert(first_index.data.sessions.A.difficulty == 5 and first_index.data.sessions.A.resistance == 5)
+sample_interval()
 CLASS.GameModeManager:_set_end_conditions_met('won')
+sample_interval()
 exit()
 local final_a = app_complete('a')
 app_complete('power_di')
 assert(final_a.data.info.status == 'won' and final_a.data.info.outcome == 'won' and final_a.data.info.end_time)
+assert_finished_uptime(final_a)
+humans.measured = nil
 local before_score = #app_disk.started
 outcome = 'lost'
 mod.on_game_state_changed('enter', 'StateGameScore')
@@ -731,8 +784,10 @@ app_pump()
 assert(engine.opens == 1 and engine.closes == 0 and not app_disk.active.b)
 
 -- A checkpoint waiting for the initial index write must not run after the final archive has been queued.
+humans.measured = player
 enter('D')
 app_complete('d')
+sample_interval()
 now = now + 31
 app_pump()
 assert(not app_disk.active.d)
@@ -741,6 +796,8 @@ assert(not app_disk.active.d, 'close waits for the entry index transaction')
 app_complete('power_di')
 local final_d = app_complete('d')
 assert(final_d.data.info.status == 'suspended' and not final_d.data.info.end_time)
+assert_finished_uptime(final_d)
+humans.measured = nil
 local final_index_d = app_complete('power_di')
 assert(final_index_d.data.sessions.D.status == 'suspended' and not final_index_d.data.sessions.D.end_time)
 for _, token in ipairs(app_disk.started) do assert(not token.filename:find('^auto_save_')) end
@@ -863,6 +920,8 @@ assert(app_disk.files.power_di.sessions.C.checkpoint_id == original_lease)
 now = now + 31
 app_pump()
 app_pump()
+app_complete(c_prefix .. 'journal_1')
+app_pump()
 local first_c = app_complete(c_prefix .. 'manifest_2')
 assert(first_c.data.checkpoint_id == original_lease and not app_disk.active.power_di)
 
@@ -897,9 +956,11 @@ app_disk = fixture.install_save_system()
 mod.settings.open_ui_on_end_screen = true
 fixture.load('Power_DI.lua')
 app_complete('power_di', nil, SaveSystem.NOT_FOUND)
+humans.measured = player
 enter('dedicated')
 app_complete('dedicated')
 app_complete('power_di')
+sample_interval()
 local extension = {_is_server = true, interaction_type = function() return 'rescue' end}
 CLASS.InteracteeExtension.stopped(extension, 'success', nil)
 outcome = 'won'
@@ -911,6 +972,8 @@ local interactions = archive.data.datasources.InteracteeSystem
 assert(#interactions == 1 and interactions[1].interaction_type == 'rescue'
     and interactions[1].result == 'success' and interactions[1].capture_scope == 'authority')
 assert(archive.data.info.outcome == 'won')
+assert_finished_uptime(archive)
+humans.measured = nil
 app_complete('power_di')
 mod.open_pdi_view()
 mod.toggle_force_report_generation()

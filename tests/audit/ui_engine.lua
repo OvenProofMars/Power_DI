@@ -1,6 +1,6 @@
 -- Dumb game-side view, input and rendering boundary. Widget passes and callbacks come from PDI.
 local function init(fixture)
-    local engine = {input = {}, renderer_count = 0, opens = 0, closes = 0, visible = {}}
+    local engine = {input = {}, renderer_count = 0, opens = 0, closes = 0, visible = {}, drawn = {}}
     local widgets, grids = {}, {}
     local function noop() end
     local function clone(value) return get_mod("DMF").deepcopy(value) end
@@ -47,7 +47,9 @@ local function init(fixture)
         return widget
     end
     function UIWidget.draw(widget)
+        if widget.content.visible == false then return end
         engine.visible[widget.name] = widget
+        engine.drawn[widget] = true
         for _, pass in ipairs(widget.passes) do
             local content, pass_style = content_for(widget, pass)
             if pass.pass_type == "text" and pass.change_function
@@ -174,12 +176,12 @@ local function init(fixture)
     function engine.grid(id) return assert(grids[id], tostring(id)) end
     function engine.select(id, index) engine.grid(id):select_grid_index(index) end
     function engine.draw(view)
-        engine.visible = {}
+        engine.visible, engine.drawn = {}, {}
         view:draw(0, 0, input_service, 0)
         return engine.visible
     end
     function engine.click(name, content_id)
-        local widget = assert(widgets[name], tostring(name))
+        local widget = type(name) == "table" and name or assert(widgets[name], tostring(name))
         for _, pass in ipairs(widget.passes) do
             if pass.pass_type == "hotspot" and pass.content_id == (content_id or "hotspot") then
                 local content, pass_style = content_for(widget, pass)

@@ -834,5 +834,106 @@ check("client health diagnostic retains distinct pre-report samples", function()
     diagnostic.stop()
 end)
 
-fixture.parse("modules/datasource_manager.lua", "templates/datasource_templates.lua")
+check("buff uptime samples full extensions and only credits bounded observed intervals", function()
+    local session = {}
+    local uptime = PDI.datasource_manager.player_buff_uptime_capture
+    PDI.datasource_manager.add_datasources(session)
+    local sources = session.datasources
+    local recording, clock, has_timer, polls = session, 0, true, 0
+    PDI.session_manager = {is_recording = function(owner) return owner == recording end}
+    Managers.time.has_timer = function(_, timer) assert(timer == "gameplay"); return has_timer end
+    Managers.time.time = function(_, timer) assert(timer == "gameplay"); return clock end
+    local function player(unit, id, name)
+        local profile = {character_id = id, name = name}
+        return {player_unit = unit, profile = function() return profile end}
+    end
+    local local_player = player(actor, "local-char", "Alice")
+    local remote_player = player(replier, "remote-char", "Bob")
+    local humans = {peer_one = local_player, peer_two = remote_player}
+    Managers.player = {human_players = function() polls = polls + 1; return humans end}
+    Unit.alive = function(unit) return unit ~= swapped end
+    local function buff(name, stacks, active, finished, proc)
+        return {
+            template_name = function() return name end,
+            stack_count = function() return stacks end,
+            finished = function() return finished end,
+            _is_hud_active = function() assert(proc == nil); return active end,
+            is_proc_active = proc ~= nil and function() return proc end or nil,
+        }
+    end
+    local buffs = {
+        buff("stacked", 2, true), buff("stacked", 1, true), buff("passive", 1, true),
+        buff("inactive", 1, false), buff("finished", 3, true, true), buff("zero", 0, true),
+        buff("proc_ready", 1, true, false, false), buff("proc_active", 1, false, false, true),
+    }
+    local full = {__class_name = "PlayerUnitBuffExtension", buffs = function() return buffs end}
+    local husk = {__class_name = "PlayerHuskBuffExtension", buffs = function() error("husk sampled") end}
+    local extensions = {[actor] = full, [replier] = husk, [enemy] = full, [swapped] = full}
+    ScriptUnit.has_extension = function(unit, system) assert(system == "buff_system"); return extensions[unit] end
+    local function tick(time)
+        clock = time
+        uptime.update()
+    end
+    uptime.start(session)
+    uptime.start(session)
+    local original = sources.PlayerBuffUptime
+    assert(#original == 1 and original[1].kind == "capture_start")
+    tick(0); tick(0); tick(0.125)
+    assert(polls == 1)
+    buffs = {}
+    sources.PlayerBuffUptime = {original[1]}
+    local output = sources.PlayerBuffUptime
+    tick(0.25)
+    uptime.flush(session)
+    uptime.flush(session)
+    local first = output[2]
+    assert(#original == 1 and #output == 2 and first.observed_seconds == 0.25)
+    assert(first.player == "local-char" and first.player_name == "Alice")
+    assert(first.buffs.stacked["3"] == 0.25 and first.buffs.passive["1"] == 0.25
+        and first.buffs.proc_active["1"] == 0.25)
+    assert(not first.buffs.inactive and not first.buffs.finished and not first.buffs.zero and not first.buffs.proc_ready)
+
+    tick(1) -- Gap, no credit.
+    local_player.player_unit = enemy
+    tick(1.25) -- Respawn, same character.
+    tick(1.5)
+    extensions[enemy] = husk
+    tick(1.75)
+    assert(#output == 3 and output[3].player == "local-char"
+        and output[3].observed_seconds == 0.25 and not next(output[3].buffs))
+    extensions[enemy] = full
+    tick(2)
+    humans.duplicate = player(swapped, "local-char", "Duplicate")
+    tick(2.25)
+    humans.duplicate = nil
+    tick(2.5)
+    has_timer = false
+    tick(2.625)
+    has_timer = true
+    tick(2.75)
+    humans.peer_one = player(enemy, "local-char", "Reconnected")
+    tick(3)
+    tick(3.25)
+    tick(3.375)
+    tick(3.25) -- Backwards even though this equals the last sample.
+    assert(#output == 4 and output[4].player_name == "Reconnected" and output[4].observed_seconds == 0.25)
+    for i = 1, 20 do tick(3.25 + i / 4) end
+    assert(#output == 5 and output[5].observed_seconds == 5)
+    humans.peer_one.player_unit = swapped
+    tick(8.5)
+    humans.peer_one.player_unit = enemy
+    tick(8.75); tick(9)
+    uptime.stop({})
+    assert(uptime.is_active(session))
+    recording = {}
+    tick(9.25)
+    assert(not uptime.is_active(session))
+    uptime.stop(session)
+    uptime.stop(session)
+    tick(9.5)
+    assert(#output == 6 and output[6].observed_seconds == 0.25)
+    assert(first.observed_seconds == 0.25 and first.buffs.stacked["3"] == 0.25)
+end)
+
+fixture.parse("modules/datasource_manager.lua", "templates/datasource_templates.lua", "modules/player_buff_uptime_capture.lua")
 assert(#failures == 0, table.concat(failures, "\n"))

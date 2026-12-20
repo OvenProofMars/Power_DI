@@ -52,6 +52,8 @@ datasource_manager.init = function(input_table)
     local new_client_capture = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\client_health_capture]])
     local client_capture = new_client_capture(PDI)
     datasource_manager.client_health_capture = client_capture
+    local new_uptime_capture = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\player_buff_uptime_capture]])
+    datasource_manager.player_buff_uptime_capture = new_uptime_capture(PDI)
     local observe_authority = datasource_manager.authority_capture.observe_attack_report
     return_value.bind_attack_observer(function(manager, row, profile, target, attacker, attack_type, health)
         observe_authority(manager, row, profile, target, attacker, attack_type)
