@@ -1008,6 +1008,17 @@ do
         return {damage = damage, actual_health_damage = hp, attack_result = result,
             attacking_unit_uuid = attacker, attacked_unit_uuid = defender, damage_profile_name = 'fixture_blade'}
     end
+    local zero_reported = damage_archive('attack-filter-hp', {
+        hits(0, 30, 'damaged', 'p', 'rager'),
+        hits(50, 0, 'damaged', 'p', 'rager'),
+    })
+    local stock_cell = render(zero_reported, attack_template).data.child_columns.id.values
+    assert(stock_cell[1] == '30' and stock_cell[3] == 1)
+    local estimate_filter = utilities.safe_clone(attack_template)
+    estimate_filter.id, estimate_filter.filters = 'filter-by-estimate', {'estimated_health_damage >= 30'}
+    local filtered_cell = render(zero_reported, estimate_filter).data.child_columns.id.values
+    assert(filtered_cell[1] == '30' and filtered_cell[3] == 0)
+
     local unknown = 'mloc_unknown_combatant'
     local hp, reported = 'mloc_confirmed_hp_loss', 'mloc_reported_damage'
     local detailed_attack = utilities.safe_clone(attack_template)
@@ -1297,6 +1308,9 @@ do
     local original_save_manager, saves = pdi.save_manager, 0
     pdi.save_manager = {save_user_data = function() saves = saves + 1; return Promise.resolved() end}
     local builtin = reports.get_report_template('mloc_attack_report')
+    local previous_attack_filter = 'arg1.attacker_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))'
+    saved.current_attack = attack(builtin.values, previous_attack_filter)
+    saved.current_attack.report_type, saved.current_attack.stock_hp_loss_migration = builtin.report_type, 1
     local function p1(kills, crit, weakspot)
         local report = attack({
             measure('damage', 'sum', 'mloc_reported_damage', true, 'number'),
@@ -1307,7 +1321,7 @@ do
             measure('reported_weakspot_hit', 'sum', 'weakspot_hit_sum', false, 'none'),
             measure(nil, 'calculated_field', crit, true, 'percentage', 'critical_hit_sum/hit_count'),
             measure(nil, 'calculated_field', weakspot, true, 'percentage', 'weakspot_hit_sum/hit_count'),
-        }, builtin.filters[1])
+        }, previous_attack_filter)
         report.report_type, report.stock_filter_migration = 'pivot_table', 1
         return report
     end
@@ -1318,7 +1332,7 @@ do
         saved['p1_' .. key] = p1('Kills', 'Crit percent', 'Weakspot percent')
     end
     saved.p1_value.values[1].visible = false
-    saved.p1_filter.filters[1] = builtin.filters[1] .. ' '
+    saved.p1_filter.filters[1] = previous_attack_filter .. ' '
     saved.p1_override.filter_function_string = 'return false'
     saved.p1_marked.stock_hp_loss_migration = 1
     saved.p1_mixed.values[3].label = '击杀'
@@ -1339,9 +1353,12 @@ do
         and table.concat(saved.attack.rows, ',') == 'defender_type,damage_category'
         and saved.attack.values[1].field_name == 'estimated_health_damage' and saved.attack.stock_hp_loss_migration == 1
         and saved.defense.values[2].label == 'mloc_confirmed_hp_loss')
+    assert(saved.current_attack.filters[1] == builtin.filters[1] and saved.current_attack.values == builtin.values)
+    assert(saved.p1_filter.filters[1] == previous_attack_filter .. ' ' and saved.p1_override.filters[1] == previous_attack_filter)
     assert(saved.p1_en.id == 'p1_en' and saved.p1_en.name == 'Renamed P1' and saved.p1_en.rows[1] == 'defender_type')
     for _, key in ipairs({'p1_en', 'p1_cn', 'p1_tw'}) do
         assert(saved[key].stock_hp_loss_migration == 1 and saved[key].stock_filter_migration == 1
+            and saved[key].filters[1] == builtin.filters[1]
             and utilities.hash(saved[key].values) == utilities.hash(builtin.values))
     end
     for _, key in ipairs({'value', 'filter', 'override', 'marked', 'mixed', 'type'}) do

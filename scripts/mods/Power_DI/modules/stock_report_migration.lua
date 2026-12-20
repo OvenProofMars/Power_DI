@@ -28,6 +28,8 @@ local p1_attack_values = {
     {type = "calculated_field", label_key = "crit", visible = true, format = "percentage", function_string = "critical_hit_sum/hit_count"},
     {type = "calculated_field", label_key = "weakspot", visible = true, format = "percentage", function_string = "weakspot_hit_sum/hit_count"},
 }
+local previous_attack_filter = "arg1.attacker_player ~ nil and (arg1.damage > 0 or arg1.killed = 1"
+    .. " or (arg1.health_damage ~ nil and arg1.health_damage > 0))"
 local defense_values = {
     {field_name = "health_damage", type = "sum", label_key = "received", visible = true, format = "number"},
 }
@@ -56,6 +58,13 @@ local function stock_values(values, expected, dictionary)
     return true
 end
 
+local function matches_stock_filter(report, builtin, expected)
+    local filters = report.filters
+    return report.template_name == builtin.name and report.filter_function_string == nil
+        and report.report_type == builtin.report_type and report.dataset_name == builtin.dataset_name
+        and type(filters) == "table" and table.size(filters) == 1 and filters[1] == expected
+end
+
 return function(saved, builtins, clone)
     local changed = false
     local attack = builtins.player_attack_report
@@ -64,9 +73,11 @@ return function(saved, builtins, clone)
         local spec = legacy[report.template_name]
         local filters = report.filters
         local is_attack = report.template_name == "mloc_attack_report"
-        if is_attack and report.stock_hp_loss_migration ~= 1 and report.filter_function_string == nil
-            and report.report_type == attack.report_type and report.dataset_name == attack.dataset_name
-            and type(filters) == "table" and filters[1] == attack.filters[1] and table.size(filters) == 1 then
+        if matches_stock_filter(report, attack, previous_attack_filter) then
+            report.filters = clone(attack.filters)
+            changed = true
+        end
+        if report.stock_hp_loss_migration ~= 1 and matches_stock_filter(report, attack, attack.filters[1]) then
             for _, dictionary in ipairs(labels) do
                 if stock_values(report.values, p1_attack_values, dictionary) then
                     report.values = clone(attack.values)
@@ -76,10 +87,7 @@ return function(saved, builtins, clone)
                 end
             end
         end
-        if report.template_name == shots_blocked.name and report.filter_function_string == nil
-            and report.report_type == shots_blocked.report_type and report.dataset_name == shots_blocked.dataset_name
-            and type(filters) == "table" and table.size(filters) == 1
-            and filters[1] == 'attack_result = "friendly_fire" and damage = 0 and defender_name ~ nil' then
+        if matches_stock_filter(report, shots_blocked, 'attack_result = "friendly_fire" and damage = 0 and defender_name ~ nil') then
             report.filters = clone(shots_blocked.filters)
             changed = true
         end

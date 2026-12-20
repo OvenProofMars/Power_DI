@@ -7642,19 +7642,7 @@ ui_manager.setup_edit_pivot_table = function()
 
         parent_widget_content.child_widgets = child_widgets
     end
-    local attack_field_labels = {
-        health_damage = "mloc_confirmed_hp_loss",
-        estimated_health_damage = "mloc_estimated_hp_loss",
-        reported_only_kill = "mloc_reported_only_kills",
-    }
-    local function dataset_field_label(dataset_name, field)
-        local label = dataset_name == "mloc_dataset_attack_reports" and attack_field_labels[field]
-        if label then
-            return mod:localize(label)
-        end
-        return field
-    end
-    edit_pivot_table_functions.create_edit_item_widget = function(widget_name, scenegraph_id, field_type, field_label)
+    edit_pivot_table_functions.create_edit_item_widget = function(widget_name, scenegraph_id, field_type)
         local scenegraph = edit_pivot_table_functions.get_scenegraph()
         local scenegraph_item_size = scenegraph[scenegraph_id].size
         local edit_widget_pass_template = edit_pivot_table_functions.get_edit_item_passes_template()
@@ -7663,8 +7651,8 @@ ui_manager.setup_edit_pivot_table = function()
         local edit_widget = UIWidget.init(widget_name, edit_widget_definition)
         local edit_widget_content = edit_widget.content
 
-        edit_widget_content.title.default_text = field_label or widget_name
-        edit_widget_content.field_input.text = field_label or widget_name
+        edit_widget_content.title.default_text = widget_name
+        edit_widget_content.field_input.text = widget_name
         edit_widget_content.drag_logic = callback(edit_pivot_table_functions.edit_item_drag_function, edit_widget)
         edit_widget_content.size = {scenegraph_item_size[1],scenegraph_item_size[2]}
         edit_widget_content.value_template = {}
@@ -7686,8 +7674,7 @@ ui_manager.setup_edit_pivot_table = function()
     edit_pivot_table_functions.create_edit_item_widget_from_dataset_widget = function(widget)
         local field_type = widget.content.field_type.value_id
 
-        local edit_widget = edit_pivot_table_functions.create_edit_item_widget(widget.name, "edit_item", field_type,
-            widget.content.title.text)
+        local edit_widget = edit_pivot_table_functions.create_edit_item_widget(widget.name, "edit_item", field_type)
         local edit_widget_content = edit_widget.content
 
         local scenegraph = edit_pivot_table_functions.get_scenegraph()
@@ -7847,7 +7834,7 @@ ui_manager.setup_edit_pivot_table = function()
         for dataset_field_name, dataset_field_type in pairs(dataset_legend) do
             local item_template = edit_pivot_table_functions.get_dataset_field_item_template()
             item_template.name = dataset_field_name
-            item_template.passes[1].value = dataset_field_label(dataset_name, dataset_field_name)
+            item_template.passes[1].value = dataset_field_name
             local localized_dataset_field_type = mod:localize("mloc_field_type_"..dataset_field_type)
             item_template.passes[2].value = "("..localized_dataset_field_type..")"
             item_template.passes[2].style.offset[1] = -1*sizes.padding
@@ -7952,8 +7939,7 @@ ui_manager.setup_edit_pivot_table = function()
             local calculated_field_uuid = "calculated_field_"..PDI.utilities.uuid()
             local value_name = value_template.field_name or calculated_field_uuid
             local value_type = dataset_legend[value_name] or "calculated_field"
-            local values_widget = edit_pivot_table_functions.create_edit_item_widget(value_name, values_scenegraph_id, value_type,
-                dataset_field_label(dataset_name, value_name))
+            local values_widget = edit_pivot_table_functions.create_edit_item_widget(value_name, values_scenegraph_id, value_type)
             
             local values_widget_content = values_widget.content
             values_widget_content.value_template = value_template

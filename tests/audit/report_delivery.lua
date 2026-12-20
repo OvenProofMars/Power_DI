@@ -411,17 +411,21 @@ return function(t)
     local mod = fixture.mod
     local original_localize = mod.localize
     local strings = fixture.load('Power_DI_localization.lua')
-    local labels = {estimated_health_damage = 'mloc_estimated_hp_loss', reported_only_kill = 'mloc_reported_only_kills'}
+    local translated = {mloc_estimated_hp_loss = true, mloc_reported_only_kills = true, mloc_confirmed_hp_loss = true}
     function mod:localize(key)
-        if key == 'mloc_estimated_hp_loss' or key == 'mloc_reported_only_kills' then return strings[key]['zh-cn'] end
+        if translated[key] then return strings[key]['zh-cn'] end
         return original_localize(self, key)
     end
     local attack = new_from('mloc_attack_report', 'Intentional P1 Attack', nil, function()
         local fields = {}
         for _, widget in ipairs(engine.grid('dataset_fields_grid')._widgets) do fields[widget.name] = widget end
-        for field, key in pairs(labels) do
-            assert(fields[field].content.title.text == strings[key]['zh-cn'])
+        for _, name in ipairs({'estimated_health_damage', 'reported_only_kill', 'health_damage'}) do
+            assert(fields[name].content.title.text == name)
         end
+        assert(fields.estimated_health_damage_source.content.title.text == 'estimated_health_damage_source')
+        assert(engine.widget('estimated_health_damage').content.field_input.text == 'estimated_health_damage')
+        local filter = engine.widget('data_filter_input').content.input_text
+        assert(filter:find('arg1.estimated_health_damage', 1, true) and not filter:find('arg1.health_damage', 1, true))
     end)
     mod.localize = original_localize
     assert(attack.stock_hp_loss_migration == 1 and attack.values[1].field_name == 'estimated_health_damage'
