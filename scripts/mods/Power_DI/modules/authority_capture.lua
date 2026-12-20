@@ -12,7 +12,7 @@ local function active_host()
     end
 end
 
-return function(utilities, record_interaction, current_session)
+return function(utilities, record_interaction, current_session, read_defender_state)
     local collectors, attempts = interactions(record_interaction)
     collectors.PlayerUnitBuffExtension = player_buffs(utilities)
     local installed = {}
@@ -22,7 +22,7 @@ return function(utilities, record_interaction, current_session)
     local function active_binding()
         if owner and owner == current_session() and active_host() == host then return binding end
     end
-    local attacks = attack_damage(active_binding)
+    local attacks = attack_damage(active_binding, read_defender_state)
 
     local function install(class, class_name, method, capture)
         mod:hook(class, method, function(original, extension, ...)

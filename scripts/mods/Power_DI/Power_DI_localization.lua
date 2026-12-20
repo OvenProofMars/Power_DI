@@ -938,6 +938,41 @@ return {
 		["zh-cn"] = "防御者玩家",
 		["zh-tw"] = "防禦者玩家",
 	},
+	defender_state = {
+		en = "Defender state",
+		["zh-cn"] = "防御者状态",
+		["zh-tw"] = "防禦者狀態",
+	},
+	defender_state_category = {
+		en = "Defender state category",
+		["zh-cn"] = "防御者状态分类",
+		["zh-tw"] = "防禦者狀態分類",
+	},
+	defender_state_source = {
+		en = "State capture timing",
+		["zh-cn"] = "状态采集时机",
+		["zh-tw"] = "狀態擷取時機",
+	},
+	mloc_defender_state_before_damage = {
+		en = "Before damage",
+		["zh-cn"] = "受伤前",
+		["zh-tw"] = "受傷前",
+	},
+	mloc_defender_state_observed = {
+		en = "Observed on report receipt",
+		["zh-cn"] = "收到攻击报告时",
+		["zh-tw"] = "收到攻擊報告時",
+	},
+	mloc_defender_state_unknown = {
+		en = "Unknown",
+		["zh-cn"] = "未知",
+		["zh-tw"] = "未知",
+	},
+	mloc_defender_state_knocked_down = {
+		en = "Downed",
+		["zh-cn"] = "倒地",
+		["zh-tw"] = "倒地",
+	},
 	damage_efficiency = {
 		en = "Damage efficiency",
 		["zh-cn"] = "伤害效率",

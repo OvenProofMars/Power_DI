@@ -14,7 +14,7 @@ local function native_add_damage(class, source)
     if ok and info and info.source == source then return method end
 end
 
-return function(active_binding)
+return function(active_binding, read_defender_state)
     local frames, depth = {}, 0
     local installed, direct_hook = false, false
     local default_profile, buff_type
@@ -33,9 +33,12 @@ return function(active_binding)
     end
 
     local function attach(frame)
-        if frame.applications == 1 and frame.reports == 1 and frame.hp ~= nil
-            and frame.binding == active_binding() then
-            frame.row.actual_health_damage = frame.hp
+        if frame.applications == 1 and frame.reports == 1 and frame.binding == active_binding() then
+            local row = frame.row
+            if frame.hp ~= nil then row.actual_health_damage = frame.hp end
+            if frame.defender_state then
+                row.defender_state, row.defender_state_source = frame.defender_state, "before_damage"
+            end
         end
     end
 
@@ -71,15 +74,22 @@ return function(active_binding)
         frame.applications = frame.applications + 1
         if frame.applications == 1 then
             frame.owner, frame.attack_type = owner, attack_type
-            return supports_health_return(unit)
+            frame.confirms_hp = supports_health_return(unit)
+            if breed and breed.breed_type == "player" then
+                local ok, state = pcall(read_defender_state, unit)
+                if ok then frame.defender_state = state end
+            end
+            return frame.confirms_hp or frame.defender_state ~= nil
         end
     end
 
     local function observe_damage(frame, ...)
-        -- The native return is capped regular-health damage, not the damage in the report.
         frame.damage_returned = true
-        local hp = ...
-        if type(hp) == "number" and hp >= 0 and hp < math.huge then frame.hp = hp end
+        if frame.confirms_hp then
+            -- Native capped HP loss in the active health pool, not the reported attack amount.
+            local hp = ...
+            if type(hp) == "number" and hp >= 0 and hp < math.huge then frame.hp = hp end
+        end
         return ...
     end
 

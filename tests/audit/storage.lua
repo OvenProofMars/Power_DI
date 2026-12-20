@@ -204,6 +204,7 @@ local recycled_unit = {}
 local original_unit_id = utilities.register_unit(recycled_unit)
 record_keyed(sources, 'UnitSpawnerManager', original_unit_id, {type = 'before restart'})
 sources.PlayerProfiles.player = {name = 'old profile'}
+sources.AttackReportManager[1] = {damage = 15, defender_state = 'knocked_down', defender_state_source = 'before_damage'}
 owner.datasets.derived = {{id = 'cached'}}
 now = 29.9
 pump()
@@ -296,6 +297,9 @@ local resumed_manifest = writes_until_manifest(3)
 assert(resumed_manifest.journal_pages == second_manifest.journal_pages + 1)
 local resumed_archive = settle_read(fixture.observe(sessions.load_session('A')))
 local restored_uptime = assert_uptime_prefix(resumed_archive, 4)
+local restored_attack = resumed_archive.datasources.AttackReportManager[1]
+assert(restored_attack.damage == 15 and restored_attack.defender_state == 'knocked_down'
+    and restored_attack.defender_state_source == 'before_damage')
 assert(restored_uptime[4].observed_seconds == 5 and restored_uptime[4].buffs.test_buff['3'] == 4)
 assert(#resumed_archive.datasources.Events == 703 and resumed_archive.datasources.Events[703].id == 'after resume')
 assert(not resumed_archive.datasources.UnitSpawnerManager.unit)

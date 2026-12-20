@@ -63,6 +63,18 @@ local function stock_values(values, expected, dictionary)
     return true
 end
 
+local previous_defense_values = {p1_attack_values[1], p1_attack_values[2]}
+
+local function matches_old_defense_layout(report)
+    local rows, columns = report.rows, report.columns
+    if type(rows) ~= "table" or type(columns) ~= "table"
+        or table.size(columns) ~= 1 or columns[1] ~= "defender_player" then return false end
+    local old = table.size(rows) == 2 and rows[1] == "attacker_type" and rows[2] == "attacker_class"
+    local state = table.size(rows) == 4 and rows[1] == "defender_state_source" and rows[2] == "defender_state"
+        and rows[3] == "attacker_type" and rows[4] == "attacker_class"
+    return (old or state) and stock_values(report.values, previous_defense_values)
+end
+
 local function matches_stock_filter(report, builtin, expected)
     local filters = report.filters
     return report.template_name == builtin.name and report.filter_function_string == nil
@@ -133,6 +145,10 @@ return function(saved, builtins, clone)
                     end
                 end
             end
+        end
+        if matches_stock_filter(report, defense, defense.filters[1]) and matches_old_defense_layout(report) then
+            report.rows, report.values = clone(defense.rows), clone(defense.values)
+            changed = true
         end
     end
     return changed

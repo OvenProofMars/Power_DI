@@ -72,19 +72,12 @@ report_templates = {
         dataset_name = "mloc_dataset_attack_reports",
         report_type = "pivot_table",
         columns = {"defender_player"},
-        rows = {"attacker_type", "attacker_class"},
+        rows = {"defender_state_category", "defender_state", "attacker_type", "attacker_class"},
         values = {
             {
                 field_name = "damage",
                 type = "sum",
                 label = "mloc_reported_damage",
-                visible = true,
-                format = "number"
-            },
-            {
-                field_name = "health_damage",
-                type = "sum",
-                label = "mloc_confirmed_hp_loss",
                 visible = true,
                 format = "number"
             },

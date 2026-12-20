@@ -232,6 +232,16 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
         local entry = describe_group(key)
         if uptime and field == "buff_activity_type" and key ~= missing_group then
             entry.name = mod:localize("mloc_buff_activity_" .. key)
+        elseif combat and key ~= missing_group then
+            if field == "defender_state_source" then
+                entry.name = mod:localize("mloc_defender_state_" .. entry.name)
+            elseif field == "defender_state" then
+                if key == "unknown" or key == "knocked_down" then
+                    entry.name = mod:localize("mloc_defender_state_" .. key)
+                else
+                    entry.name = entry.name:gsub("_", " ")
+                end
+            end
         end
         return entry
     end

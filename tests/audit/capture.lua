@@ -442,8 +442,16 @@ check("native damage is correlated to one report on the current host", function(
     player_class.add_damage = assert(loadstring("return function(_, hp) return hp end",
         "@scripts/extension_systems/health/player_unit_health_extension.lua"))()
     local health = setmetatable({damage_taken = damage_taken}, health_class)
+    local player_breed, character_state
+    local data = {
+        has_component = function(_, name) return name == "character_state" and character_state ~= nil end,
+        read_component = function() return character_state end,
+    }
     ScriptUnit = {has_extension = function(target, system)
-        if target == enemy and system == "health_system" then return health end
+        if target == enemy then
+            if system == "health_system" then return health end
+            if player_breed and system == "unit_data_system" then return data end
+        end
     end}
     local function report(manager, owner, attack_type)
         manager:add_attack_result(profile, enemy, owner, nil, nil, false, 50, "died", attack_type)
@@ -463,7 +471,7 @@ check("native damage is correlated to one report on the current host", function(
         return health:add_damage(hp), nil
     end
     local function apply(hp)
-        return Damage.deal_damage(enemy, nil, actor, actor, "damaged", "buff", profile, hp)
+        return Damage.deal_damage(enemy, player_breed, actor, actor, "damaged", "buff", profile, hp)
     end
     function Grudges.deal_direct_minion_damage(hp, proc)
         apply(hp)
@@ -500,9 +508,10 @@ check("native damage is correlated to one report on the current host", function(
     local function verify_return(...)
         assert(select("#", ...) == 4 and (...) == false and select(2, ...) == nil and select(3, ...) == "tail")
     end
-    local function last(hp)
+    local function last(hp, state, source)
         local row = attacks[#attacks]
         assert(row.actual_health_damage == hp and row.damage == 50 and row.attack_result == "died")
+        assert(row.defender_state == state and row.defender_state_source == source)
     end
     verify_return(execute())
     assert(#attacks == 0)
@@ -587,6 +596,45 @@ check("native damage is correlated to one report on the current host", function(
     assert(not ok and err == original_failure)
     execute(hit, 9)
     last(9)
+
+    player_breed = {breed_type = "player"}
+    character_state = {state_name = "walking"}
+    health = setmetatable({damage_taken = damage_taken}, player_class)
+    execute(function()
+        apply(12)
+        character_state.state_name = "knocked_down"
+        report(server_report, actor, "buff")
+    end)
+    last(12, "walking", "before_damage")
+    execute(hit, 7)
+    last(7, "knocked_down", "before_damage")
+    for _, state in ipairs({"jumping", "falling", "pounced", "stunned", "sprinting"}) do
+        character_state.state_name = state
+        execute(hit, 4)
+        last(4, state, "before_damage")
+    end
+    execute(function()
+        hit(8)
+        report(server_report, actor, "buff")
+    end)
+    last(nil)
+    health = {add_damage = mutation, damage_taken = damage_taken}
+    execute(hit, 6)
+    last(nil, "sprinting", "before_damage")
+
+    Managers.state.attack_report = client_report
+    for _, state in ipairs({"knocked_down", "walking"}) do
+        character_state.state_name = state
+        client_report:rpc_add_attack_result()
+        last(nil, state, "observed")
+    end
+    character_state.state_name = "dummy"
+    client_report:rpc_add_attack_result()
+    last(nil)
+    character_state = nil
+    client_report:rpc_add_attack_result()
+    last(nil)
+    Managers.state.attack_report = server_report
     authority.start(session)
     assert(mod.hook_counts[Attack].execute == 1)
     Managers.state.game_session = {is_host = noop, is_server = noop}

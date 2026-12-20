@@ -1495,13 +1495,30 @@ do
     defense_case.datasources.UnitSpawnerManager.unclassified = {unit_name = 'unknown_breed'}
     pivot = render(defense_case, defense)
     total = pivot.data.child_columns.id.values
-    assert(total[1] == '25' and total[2] == '25')
+    assert(total[1] == '25' and #pivot.values_as_rows == 1)
     fall.actual_health_damage = nil
-    pivot = render(defense_case, defense)
-    total = pivot.data.child_columns.id.values
-    assert(total[1] == '25' and total[2] == '—')
-    assert(pivot.data.child_rows[unknown].child_columns.id.values[2] == '—')
-    assert(pivot.data.child_rows.mloc_elite.child_columns.id.values[2] == '8')
+    local historical = pivot.data.child_rows.mloc_defender_state_unknown.child_rows.unknown.child_rows
+    assert(historical[unknown].child_columns.id.values[1] == '17')
+    assert(historical.mloc_elite.child_columns.id.values[1] == '8')
+
+    local driving_hit = hits(12, 12, 'knock_down', 'rager', 'p')
+    driving_hit.defender_state, driving_hit.defender_state_source = 'sprinting', 'before_damage'
+    local downed_hit = hits(8, 8, 'damaged', 'rager', 'p')
+    downed_hit.defender_state, downed_hit.defender_state_source = 'knocked_down', 'before_damage'
+    local received_hit = hits(3, nil, 'damaged', 'rager', 'p')
+    received_hit.defender_state, received_hit.defender_state_source = 'knocked_down', 'observed'
+    local with_states = damage_archive('defender-state', {driving_hit, downed_hit, received_hit})
+    pivot = render(with_states, defense)
+    local groups = pivot.data.child_rows
+    assert(groups.mloc_movement_player_state.child_rows.sprinting.child_columns.id.values[1] == '12')
+    assert(groups.mloc_disabled_player_state.child_rows.knocked_down.child_columns.id.values[1] == '11')
+    local state_rows = with_states.datasets[defense.dataset_name]
+    assert(state_rows[1].defender_state_category == 'mloc_movement_player_state'
+        and state_rows[2].defender_state_category == 'mloc_disabled_player_state'
+        and state_rows[2].health_damage == 8 and state_rows[3].defender_state_source == 'observed')
+    local focused = utilities.safe_clone(defense)
+    focused.id, focused.filters[2] = 'downed-only', 'arg1.defender_state = "knocked_down"'
+    assert(render(with_states, focused).data.child_columns.id.values[1] == '11')
 
     local custom = utilities.safe_clone(defense)
     custom.id = 'custom-defense'
@@ -1592,6 +1609,14 @@ do
     saved.current_attack = attack(builtin.values, previous_attack_filter)
     saved.current_attack.report_type, saved.current_attack.stock_hp_loss_migration = builtin.report_type, 1
     local defense_builtin = reports.get_report_template('mloc_defense_report')
+    saved.state_layout = stock_report('mloc_defense_report', 'state_layout')
+    saved.state_layout.template_name, saved.state_layout.name = saved.state_layout.name, 'My defense'
+    saved.state_layout.rows = {'attacker_type', 'attacker_class'}
+    saved.state_layout.values[2] = measure('health_damage', 'sum', 'mloc_confirmed_hp_loss', true, 'number')
+    saved.recent_state_layout = utilities.safe_clone(saved.state_layout)
+    saved.recent_state_layout.rows = {'defender_state_source', 'defender_state', 'attacker_type', 'attacker_class'}
+    saved.state_layout_custom = utilities.safe_clone(saved.state_layout)
+    saved.state_layout_custom.values[2].visible = false
     local previous_defense_filter = 'arg1.defender_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))'
     local defense_custom_values = {measure('health_damage', 'sum', 'My HP loss', true, 'number')}
     saved.current_defense = old(defense_builtin.name, defense_builtin.dataset_name, previous_defense_filter, defense_custom_values)
@@ -1674,8 +1699,14 @@ do
     assert(saved.attack.id == 'attack' and saved.attack.name == 'My renamed report'
         and table.concat(saved.attack.rows, ',') == 'defender_type,damage_category'
         and saved.attack.values[1].field_name == 'estimated_health_damage' and saved.attack.stock_hp_loss_migration == 1
-        and saved.defense.values[2].label == 'mloc_confirmed_hp_loss')
+        and #saved.defense.values == 1 and saved.defense.values[1].label == 'mloc_reported_damage')
     assert(saved.current_attack.filters[1] == builtin.filters[1] and saved.current_attack.values == builtin.values)
+    assert(saved.state_layout.id == 'state_layout' and saved.state_layout.name == 'My defense'
+        and table.concat(saved.state_layout.rows, ',') == table.concat(defense_builtin.rows, ',')
+        and #saved.state_layout.values == 1)
+    assert(table.concat(saved.recent_state_layout.rows, ',') == table.concat(defense_builtin.rows, ',')
+        and #saved.recent_state_layout.values == 1)
+    assert(table.concat(saved.state_layout_custom.rows, ',') == 'attacker_type,attacker_class')
     assert(saved.defense.filters[1] == defense_builtin.filters[1]
         and saved.current_defense.filters[1] == defense_builtin.filters[1]
         and saved.current_defense.values == defense_custom_values)

@@ -48,7 +48,7 @@ datasource_manager.init = function(input_table)
     local data_locations = return_value.data_locations
     datasource_manager.authority_capture = new_authority_capture(PDI.utilities, return_value.record_interaction, function()
         return PDI.data.session_data
-    end)
+    end, return_value.read_defender_state)
     local new_client_capture = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\client_health_capture]])
     local client_capture = new_client_capture(PDI)
     datasource_manager.client_health_capture = client_capture

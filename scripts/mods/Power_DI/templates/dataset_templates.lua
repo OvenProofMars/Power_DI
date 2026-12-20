@@ -31,6 +31,7 @@ local attack_reports = function(data)
     local combatants, categories = {}, {}
     local minion_categories = data.lookup_proxies.minion_categories
     local damage_categories = data.lookup_proxies.damage_categories
+    local player_state_categories = data.lookup_proxies.player_state_categories
 
     local function combatant(uuid)
         if not uuid then return end
@@ -85,6 +86,12 @@ local attack_reports = function(data)
         end
         if defender and defender.profiled then
             row.defender_player, row.defender_name = defender.character_id, defender.name
+        end
+        if row.defender_state then
+            row.defender_state_category = player_state_categories and player_state_categories[row.defender_state] or "mloc_other"
+        elseif defender and defender.player then
+            row.defender_state, row.defender_state_source = "unknown", "unknown"
+            row.defender_state_category = "mloc_defender_state_unknown"
         end
         row.attacker_is_local_player = local_character_id ~= nil and row.attacker_player == local_character_id and 1 or 0
         row.defender_is_local_player = local_character_id ~= nil and row.defender_player == local_character_id and 1 or 0
@@ -662,6 +669,9 @@ dataset_templates = {
             defender_player = "player",
             attacker_is_local_player = "number",
             defender_is_local_player = "number",
+            defender_state = "string",
+            defender_state_source = "string",
+            defender_state_category = "string",
             damage_efficiency = "string",
             weakspot_hit = "number",
             defender_faction = "string",

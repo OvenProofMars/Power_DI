@@ -411,6 +411,9 @@ do
     local stock = pdi.report_manager.get_report_template('mloc_player_buffs_report')
     stock.id, stock.template_name, stock.name = 'buff-report', stock.name, 'Player buffs'
     pdi.report_manager.get_user_reports()[stock.id] = stock
+    local defense = pdi.report_manager.get_report_template('mloc_defense_report')
+    defense.id, defense.template_name, defense.name = 'state-defense', defense.name, 'Defense'
+    pdi.report_manager.get_user_reports()[defense.id] = defense
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -420,6 +423,8 @@ do
     finish(assert(disk.active.power_di))
 
     local measured, legacy = session('buff-measured'), session('buff-legacy')
+    measured.datasources.AttackReportManager = {{attacked_unit_uuid = 'unit', damage = 17,
+        defender_state = 'knocked_down', defender_state_source = 'observed'}}
     measured.datasources.PlayerBuffUptime = {
         {kind = 'capture_start'},
         {kind = 'block', player = 'same-profile-id', player_name = 'Captured instead of profile', observed_seconds = 100,
@@ -479,6 +484,32 @@ do
     engine.click(rows[2])
     engine.draw(report_view)
     for i = 3, 6 do assert(not engine.drawn[rows[i]] and not engine.drawn[values[i]]) end
+
+    local original_lookups = pdi.lookup_manager
+    pdi.lookup_manager = {
+        get_lookup_tables = function()
+            return {minion_categories = {}, damage_categories = {},
+                player_state_categories = fixture.load('templates/custom_lookup_table_templates/player_state_categories.lua')}
+        end,
+        get_minion_categories_revision = function() return 'fixture' end,
+        get_damage_categories_revision = function() return 'fixture' end,
+    }
+    engine.click(defense.id)
+    report_view:update(0, 0)
+    pump()
+    assert(engine.draw(report_view).columns_frame and row_order() == 'defender_state_category,defender_state,attacker_type,attacker_class')
+    rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(label(rows[1]) == 'Reported damage' and cell(values[1], 1) == '17')
+    engine.click(rows[1])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[2]] and label(rows[2]) == dictionary.mloc_disabled_player_state.en)
+    engine.click(rows[2])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[3]] and engine.drawn[values[3]] and label(rows[3]) == 'Downed' and cell(values[3], 1) == '17')
+    pdi.lookup_manager = original_lookups
+    engine.click(stock.id)
+    report_view:update(0, 0)
+    pump()
 
     engine.click('sessions_tab')
     engine.select('workspace_inner', 2)

@@ -22,6 +22,14 @@ local buff_data_location_lookup = function (class_name)
     end
     return data_locations.PlayerBuffExtension()
 end
+local function read_defender_state(unit)
+    local data = unit and ScriptUnit.has_extension(unit, "unit_data_system")
+    if data and data.has_component and data:has_component("character_state") then
+        local state = data:read_component("character_state").state_name
+        if type(state) == "string" and state ~= "" and state ~= "dummy" then return state end
+    end
+end
+
 --Datasource hook functions--
 local add_attack_result = function (self, damage_profile, attacked_unit, attacking_unit, attack_direction, hit_world_position, hit_weakspot, damage, attack_result, attack_type, damage_efficiency, is_critical_strike)
     local output_table = data_locations.AttackReportManager()
@@ -47,6 +55,12 @@ local add_attack_result = function (self, damage_profile, attacked_unit, attacki
 
     output_table[#output_table+1] = attack_report
     observe_attack_report(self, attack_report, damage_profile, attacked_unit, attacking_unit, attack_type, attacked_unit_health_extension)
+    if self._is_server == false and self == managers_state.attack_report then
+        local state = read_defender_state(attacked_unit)
+        if state then
+            attack_report.defender_state, attack_report.defender_state_source = state, "observed"
+        end
+    end
 end
 local player_blocked_attack = function (player_unit, attacking_unit, hit_world_position, block_broken, weapon_template, attack_type, block_cost, is_perfect_block)
     local output_table = data_locations.PlayerBlockedAttacks()
@@ -1394,6 +1408,7 @@ local output = {
     datasource_templates = datasource_templates,
     data_locations = data_locations,
     record_interaction = record_interaction,
+    read_defender_state = read_defender_state,
     bind_attack_observer = function(observer) observe_attack_report = observer end,
     bind_utilities = function(shared)
         utilities = shared
