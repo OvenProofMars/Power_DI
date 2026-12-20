@@ -1332,6 +1332,15 @@ do
     local previous_attack_filter = 'arg1.attacker_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))'
     saved.current_attack = attack(builtin.values, previous_attack_filter)
     saved.current_attack.report_type, saved.current_attack.stock_hp_loss_migration = builtin.report_type, 1
+    local defense_builtin = reports.get_report_template('mloc_defense_report')
+    local previous_defense_filter = 'arg1.defender_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))'
+    local defense_custom_values = {measure('health_damage', 'sum', 'My HP loss', true, 'number')}
+    saved.current_defense = old(defense_builtin.name, defense_builtin.dataset_name, previous_defense_filter, defense_custom_values)
+    saved.current_defense.report_type, saved.current_defense.stock_filter_migration = defense_builtin.report_type, 1
+    saved.defense_override = utilities.safe_clone(saved.current_defense)
+    saved.defense_override.filter_function_string = 'return false'
+    saved.defense_custom = utilities.safe_clone(saved.current_defense)
+    saved.defense_custom.filters[2] = 'damage > 10'
     local function p1(kills, crit, weakspot)
         local report = attack({
             measure('damage', 'sum', 'mloc_reported_damage', true, 'number'),
@@ -1375,6 +1384,12 @@ do
         and saved.attack.values[1].field_name == 'estimated_health_damage' and saved.attack.stock_hp_loss_migration == 1
         and saved.defense.values[2].label == 'mloc_confirmed_hp_loss')
     assert(saved.current_attack.filters[1] == builtin.filters[1] and saved.current_attack.values == builtin.values)
+    assert(saved.defense.filters[1] == defense_builtin.filters[1]
+        and saved.current_defense.filters[1] == defense_builtin.filters[1]
+        and saved.current_defense.values == defense_custom_values)
+    assert(saved.defense_override.filters[1] == previous_defense_filter
+        and saved.defense_custom.filters[1] == previous_defense_filter
+        and saved.defense_custom.filters[2] == 'damage > 10')
     assert(saved.p1_filter.filters[1] == previous_attack_filter .. ' ' and saved.p1_override.filters[1] == previous_attack_filter)
     assert(saved.p1_en.id == 'p1_en' and saved.p1_en.name == 'Renamed P1' and saved.p1_en.rows[1] == 'defender_type')
     for _, key in ipairs({'p1_en', 'p1_cn', 'p1_tw'}) do

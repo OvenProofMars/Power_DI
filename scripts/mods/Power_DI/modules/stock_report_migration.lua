@@ -30,6 +30,8 @@ local p1_attack_values = {
 }
 local previous_attack_filter = "arg1.attacker_player ~ nil and (arg1.damage > 0 or arg1.killed = 1"
     .. " or (arg1.health_damage ~ nil and arg1.health_damage > 0))"
+local previous_defense_filter = "arg1.defender_player ~ nil and (arg1.damage > 0 or arg1.killed = 1"
+    .. " or (arg1.health_damage ~ nil and arg1.health_damage > 0))"
 local defense_values = {
     {field_name = "health_damage", type = "sum", label_key = "received", visible = true, format = "number"},
 }
@@ -68,6 +70,7 @@ end
 return function(saved, builtins, clone)
     local changed = false
     local attack = builtins.player_attack_report
+    local defense = builtins.player_defense_report
     local shots_blocked = builtins.player_shots_blocked_report
     for _, report in pairs(saved) do
         local spec = legacy[report.template_name]
@@ -75,6 +78,10 @@ return function(saved, builtins, clone)
         local is_attack = report.template_name == "mloc_attack_report"
         if matches_stock_filter(report, attack, previous_attack_filter) then
             report.filters = clone(attack.filters)
+            changed = true
+        end
+        if matches_stock_filter(report, defense, previous_defense_filter) then
+            report.filters = clone(defense.filters)
             changed = true
         end
         if report.stock_hp_loss_migration ~= 1 and matches_stock_filter(report, attack, attack.filters[1]) then

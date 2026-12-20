@@ -89,7 +89,7 @@ report_templates = {
             },
         },
         filters = {
-            "arg1.defender_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.health_damage ~ nil and arg1.health_damage > 0))"
+            "arg1.defender_player ~ nil and (arg1.damage > 0 or arg1.killed = 1 or (arg1.estimated_health_damage ~ nil and arg1.estimated_health_damage > 0))"
         },
     },
     player_shots_blocked_report = {
