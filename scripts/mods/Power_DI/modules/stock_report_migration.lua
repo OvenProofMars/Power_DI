@@ -139,6 +139,23 @@ local function matches_old_tag_layout(report)
     return false
 end
 
+local experimental_ability_filter = "arg1.player ~ nil and (arg1.observed_casts ~ nil or arg1.observed_charge_drops ~ nil or arg1.legacy_ability_events ~ nil)"
+local experimental_ability_values = {
+    {field_name = "observed_casts", type = "sum", label = "observed_casts", visible = true, format = "number"},
+    {field_name = "charges_spent", type = "sum", label = "charges_spent", visible = true, format = "number"},
+    {field_name = "observed_charge_drops", type = "sum", label = "observed_charge_drops", visible = true,
+        format = "number", omit_when_unavailable = true},
+    {field_name = "legacy_ability_events", type = "sum", label = "legacy_ability_events", visible = true,
+        format = "number", omit_when_unavailable = true},
+}
+
+local function matches_experimental_ability_layout(report)
+    local columns, rows = report.columns, report.rows
+    return type(columns) == "table" and table.size(columns) == 1 and columns[1] == "player"
+        and type(rows) == "table" and table.size(rows) == 2 and rows[1] == "ability_type" and rows[2] == "ability_name"
+        and stock_values(report.values, experimental_ability_values)
+end
+
 local function matches_stock_filter(report, builtin, expected)
     local filters = report.filters
     return report.template_name == builtin.name and report.filter_function_string == nil
@@ -155,6 +172,7 @@ return function(saved, builtins, clone)
     local status = builtins.player_status_report
     local interactions = builtins.player_interactions_report
     local tagging = builtins.player_tagging_report
+    local abilities = builtins.player_abilities_report
     for _, report in pairs(saved) do
         if stock_buff_report.matches_legacy(report) then
             local uptime = stock_buff_report.uptime
@@ -232,6 +250,11 @@ return function(saved, builtins, clone)
         end
         if matches_stock_filter(report, tagging, 'event = "set smart tag" and player ~ nil') and matches_old_tag_layout(report) then
             report.rows, report.values, report.filters = clone(tagging.rows), clone(tagging.values), clone(tagging.filters)
+            changed = true
+        end
+        if matches_stock_filter(report, abilities, experimental_ability_filter)
+            and matches_experimental_ability_layout(report) then
+            report.rows, report.values, report.filters = clone(abilities.rows), clone(abilities.values), clone(abilities.filters)
             changed = true
         end
     end

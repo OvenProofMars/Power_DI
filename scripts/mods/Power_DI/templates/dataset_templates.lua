@@ -449,9 +449,11 @@ local player_abilities = function(data)
                 v.player = player_profile_lookup and player_profile_lookup.character_id
 
                 local event_type
-                if v.charge_delta > 0 then
+                local delta = v.charge_delta
+                -- Experimental cast rows do not carry a charge delta.
+                if delta and delta > 0 then
                     event_type = "mloc_ability_charge_gained"
-                elseif v.charge_delta < 0 then
+                elseif delta and delta < 0 then
                     event_type = "mloc_ability_charge_used"
                 end
                 v.event_type = event_type
