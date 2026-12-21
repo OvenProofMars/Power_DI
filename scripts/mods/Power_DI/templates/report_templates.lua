@@ -156,12 +156,12 @@ report_templates = {
         dataset_name = "mloc_dataset_player_supression",
         report_type = "pivot_table",
         columns = {"player"},
-        rows = {"suppression_type"},
+        rows = {"suppression_severity"},
         values = {
             {
                 field_name = "player",
                 type = "count",
-                label = mod:localize("mloc_suppression"),
+                label = "mloc_observed_suppression",
                 visible = true,
                 format = "number"
             },

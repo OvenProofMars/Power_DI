@@ -1026,6 +1026,10 @@ local add_timed_mood = function (self, t, mood_type)
     temp_table.player_unit_uuid = get_unit_uuid(unit)
     temp_table.player_unit_position = get_position(unit)
     temp_table.mood_type = mood_type
+    if mood_type == "suppression_low" or mood_type == "suppression_high" then
+        -- The receive RPC cannot distinguish live effects from hot-join replays.
+        temp_table.suppression_source = self._is_server and "authority" or "network"
+    end
 
     output_table[#output_table+1] = temp_table
 end

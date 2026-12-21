@@ -942,6 +942,36 @@ return {
 		["zh-cn"] = "压制",
 		["zh-tw"] = "壓制",
 	},
+	mloc_observed_suppression = {
+		en = "Observed suppression effects",
+		["zh-cn"] = "观测到的压制效果",
+		["zh-tw"] = "觀測到的壓制效果",
+	},
+	mloc_suppression_low = {
+		en = "Low",
+		["zh-cn"] = "低",
+		["zh-tw"] = "低",
+	},
+	mloc_suppression_high = {
+		en = "High",
+		["zh-cn"] = "高",
+		["zh-tw"] = "高",
+	},
+	mloc_suppression_authority = {
+		en = "New effects (host)",
+		["zh-cn"] = "新效果（主机）",
+		["zh-tw"] = "新效果（主機）",
+	},
+	mloc_suppression_network = {
+		en = "Received effects (may include join sync)",
+		["zh-cn"] = "接收到的效果（可能包含加入同步）",
+		["zh-tw"] = "接收到的效果（可能包含加入同步）",
+	},
+	mloc_suppression_legacy = {
+		en = "Older recording (source unknown)",
+		["zh-cn"] = "旧记录（来源未知）",
+		["zh-tw"] = "舊記錄（來源未知）",
+	},
 	mloc_blocked_attacks = {
 		en = "Blocked attacks",
 		["zh-cn"] = "格挡攻击",

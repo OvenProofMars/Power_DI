@@ -728,7 +728,8 @@ local enriched = {info = {session_id = 'e', game_version = APPLICATION_SETTINGS.
     }}}}},
     PlayerUnitMoodExtension = {{player_unit_uuid = 'p', mood_type = 'other'},
         {player_unit_uuid = 'p', mood_type = 'suppression_low'},
-        {player_unit_uuid = 'p', mood_type = 'suppression_high'}},
+        {player_unit_uuid = 'p', mood_type = 'suppression_low', suppression_source = 'network'},
+        {player_unit_uuid = 'p', mood_type = 'suppression_high', suppression_source = 'authority'}},
     PlayerBlockedAttacks = {{player_unit_uuid = 'p', attacking_unit_uuid = 'e'}},
     VisualLoadoutSystem = {{player_unit_uuid = 'p'}},
     PlayerAbilities = {{player_unit_uuid = 'p', charge_delta = 1}},
@@ -757,7 +758,7 @@ for _, key in ipairs({'player_suppression', 'blocked_attacks', 'slot_events', 'p
     assert(generated.value[1][1].player_name == 'Player', key)
     local rows = generated.value[1]
     if key == 'player_suppression' then
-        assert(#rows == 2 and rows[1].suppression_type == 'suppression low' and rows[2].suppression_type == 'suppression high')
+        assert(#rows == 3 and rows[1].suppression_type == 'suppression low' and rows[3].suppression_type == 'suppression high')
     elseif key == 'player_buffs' then
         assert(rows[1].source_name == 'perk' and rows[1].source_item_name == 'Sword')
         assert(rows[2].source_category == 'Generic' and rows[3].source_category == 'Generic')
@@ -852,6 +853,20 @@ local function generate_report(session, template, cache_hit)
     assert(not generated.error, template.name or template.id)
     assert(generated.value[2] == cache_hit, template.id .. ': unexpected cache status')
     return generated.value[1].data
+end
+
+do
+    local template = stock_report('mloc_player_suppression_report', 'suppression')
+    local pivot = generate_report(enriched, template, false)
+    local low, high = pivot.child_rows.low, pivot.child_rows.high
+    assert(low.child_columns.id.values[1] == '2' and high.child_columns.id.values[1] == '1')
+    assert(not low.child_rows and not high.child_rows)
+    template.id = 'suppression-custom-source'
+    template.rows[2] = 'suppression_source'
+    local custom = generate_report(enriched, template, false).child_rows
+    assert(custom.low.child_rows.legacy.child_columns.id.values[1] == '1')
+    assert(custom.low.child_rows.network.child_columns.id.values[1] == '1')
+    assert(custom.high.child_rows.authority.child_columns.id.values[1] == '1')
 end
 
 do
@@ -1869,6 +1884,17 @@ do
     end
     saved.tag_custom = utilities.safe_clone(saved.legacy_tag_1)
     saved.tag_custom.rows[4] = 'reason'
+    local suppression = stock_report('mloc_player_suppression_report', 'legacy-suppression')
+    suppression.template_name, suppression.name = suppression.name, 'My suppression'
+    suppression.rows = {'suppression_type'}
+    suppression.values = {measure('player', 'count', 'Suppression', true, 'number')}
+    saved.suppression, saved.suppression_custom = suppression, utilities.safe_clone(suppression)
+    saved.suppression_custom.filters[2] = 'true'
+    saved.suppression_grouped = stock_report('mloc_player_suppression_report', 'grouped-suppression')
+    saved.suppression_grouped.template_name = saved.suppression_grouped.name
+    saved.suppression_grouped.rows[2] = 'suppression_source'
+    saved.suppression_grouped_custom = utilities.safe_clone(saved.suppression_grouped)
+    saved.suppression_grouped_custom.values[1].label = 'My count'
     local experimental = stock_report('mloc_player_abilities_report', 'experimental-abilities')
     experimental.template_name, experimental.name = experimental.name, 'Abilities'
     experimental.rows = {'ability_type', 'ability_name'}
@@ -1917,6 +1943,12 @@ do
         and saved.sparse.filters[1] == legacy_attack and saved.sparse.filters[3] == 'true')
     assert(saved.shots.filters[1] == shots.filters[1] and saved.shots.values == shots.values)
     assert(saved.shots_override.filters[1] == old_shots_filter and saved.shots_custom.filters[1] == old_shots_filter)
+    assert(saved.suppression.name == 'My suppression' and saved.suppression.rows[1] == 'suppression_severity'
+        and #saved.suppression.rows == 1
+        and saved.suppression.values[1].label == 'mloc_observed_suppression')
+    assert(saved.suppression_custom.rows[1] == 'suppression_type')
+    assert(#saved.suppression_grouped.rows == 1 and saved.suppression_grouped.rows[1] == 'suppression_severity')
+    assert(saved.suppression_grouped_custom.rows[2] == 'suppression_source')
     local ability_template = stock_report('mloc_player_abilities_report', 'charges')
     assert(saved.experimental.name == 'Abilities' and #saved.experimental.rows == 1
         and saved.experimental.filters[1] == ability_template.filters[1]

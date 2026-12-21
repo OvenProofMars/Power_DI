@@ -266,13 +266,19 @@ check("swapped pickup and pre-unequip item", function()
 end)
 
 check("timed mood host and receiver", function()
-    local mood = setmetatable({_unit = actor}, {__index = CLASS.PlayerUnitMoodExtension})
-    mood:add_timed_mood(8, "suppression_high")
-    mood:rpc_trigger_timed_mood(7, 1, "suppression_low")
+    local class = CLASS.PlayerUnitMoodExtension
+    local host = setmetatable({_unit = actor, _is_server = true}, {__index = class})
+    local receiver = setmetatable({_unit = actor, _is_server = false}, {__index = class})
+    host:add_timed_mood(8, "suppression_high")
+    -- Both a live notification and hot-join sync use this same RPC.
+    receiver:rpc_trigger_timed_mood(7, 1, "suppression_low")
+    receiver:rpc_trigger_timed_mood(7, 1, "suppression_high")
     local events = rows.PlayerUnitMoodExtension
-    assert(mood_original_calls == 2 and #events == 2)
+    assert(mood_original_calls == 3 and #events == 3)
     assert(events[1].time == 8 and events[1].mood_type == "suppression_high" and events[1].player_unit_uuid == uuid(actor))
-    assert(events[2].time == 12 and events[2].mood_type == "suppression_low")
+    assert(events[1].suppression_source == "authority")
+    assert(events[2].time == 12 and events[2].mood_type == "suppression_low" and events[2].suppression_source == "network")
+    assert(events[3].mood_type == "suppression_high" and events[3].suppression_source == "network")
 end)
 
 check("recycled handles do not overwrite captured unit metadata", function()

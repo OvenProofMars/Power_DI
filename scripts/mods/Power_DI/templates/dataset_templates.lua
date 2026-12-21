@@ -322,6 +322,8 @@ local player_suppression = function(data)
                 v.player_name = profile and profile.name
                 v.player = profile and profile.character_id
                 v.suppression_type = string.gsub(v.mood_type, "_", " ")
+                v.suppression_severity = v.mood_type == "suppression_low" and "low" or "high"
+                v.suppression_source = v.suppression_source or "legacy"
                 v.player_unit_uuid = nil
                 v.player_unit_position = nil
                 v.mood_type = nil
@@ -816,6 +818,8 @@ dataset_templates = {
             player_name = "string",
             player = "player",
             suppression_type = "string",
+            suppression_severity = "string",
+            suppression_source = "string",
             time = "number",
         }
     },
