@@ -191,6 +191,14 @@ local function matches_experimental_ability_layout(report)
         and stock_values(report.values, experimental_ability_values)
 end
 
+local previous_shot_titles = {
+    ["Player shots blocked report"] = true, ["玩家射击受阻报告"] = true, ["玩家射擊阻擋報告"] = true,
+}
+local previous_shot_labels = {"Player shots blocked", "玩家射击受阻", "玩家射擊受阻"}
+local previous_shot_values = {
+    {field_name = "defender_name", type = "count", label_key = "contacts", visible = true, format = "number"},
+}
+
 local function matches_stock_filter(report, builtin, expected)
     local filters = report.filters
     return report.template_name == builtin.name and report.filter_function_string == nil
@@ -245,6 +253,19 @@ return function(saved, builtins, clone)
         if matches_stock_filter(report, shots_blocked, 'attack_result = "friendly_fire" and damage = 0 and defender_name ~ nil') then
             report.filters = clone(shots_blocked.filters)
             changed = true
+        end
+        if report.template_name == shots_blocked.name and report.dataset_name == shots_blocked.dataset_name then
+            if previous_shot_titles[report.name] then
+                report.name = mod:localize(shots_blocked.name)
+                changed = true
+            end
+            for _, label in ipairs(previous_shot_labels) do
+                if stock_values(report.values, previous_shot_values, {contacts = label}) then
+                    report.values = clone(shots_blocked.values)
+                    changed = true
+                    break
+                end
+            end
         end
         if spec and report.filter_function_string == nil and report.stock_filter_migration ~= 1
             and type(filters) == "table" and type(filters[1]) == "string" and table.size(filters) == 1 then

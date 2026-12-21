@@ -96,7 +96,7 @@ report_templates = {
             {
                 field_name = "defender_name",
                 type = "count",
-                label = mod:localize("mloc_player_shots_blocked"),
+                label = "mloc_player_shots_blocked",
                 visible = true,
                 format = "number"
             },

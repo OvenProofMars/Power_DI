@@ -536,9 +536,9 @@ return {
 		["zh-tw"] = "玩家 Buff 報告",
 	},
 	mloc_player_shots_blocked_report = {
-		en = "Player shots blocked report",
-		["zh-cn"] = "玩家射击受阻报告",
-		["zh-tw"] = "玩家射擊阻擋報告",
+		en = "Friendly-fire shot contacts",
+		["zh-cn"] = "友军射击命中",
+		["zh-tw"] = "友軍射擊命中",
 	},
 
 	--Dataset template names
@@ -1083,9 +1083,9 @@ return {
 		["zh-tw"] = "疊加層數",
 	},
 	mloc_player_shots_blocked = {
-		en = "Player shots blocked",
-		["zh-cn"] = "玩家射击受阻",
-		["zh-tw"] = "玩家射擊受阻",
+		en = "Friendly-fire shot contacts",
+		["zh-cn"] = "友军射击命中",
+		["zh-tw"] = "友軍射擊命中",
 	},
 	--Dataset field labels
 	attacker_player = {

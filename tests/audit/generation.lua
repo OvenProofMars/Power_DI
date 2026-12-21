@@ -1877,6 +1877,9 @@ do
     saved.shots_override.filter_function_string = 'return false'
     saved.shots_custom = utilities.safe_clone(saved.shots)
     saved.shots_custom.filters[2] = 'true'
+    saved.shots_named = utilities.safe_clone(saved.shots)
+    saved.shots_named.name = 'Player shots blocked report'
+    saved.shots_named.values[1].label = 'Player shots blocked'
     for i, label in ipairs({'Blocked attacks', '格挡攻击', '格擋攻擊', 'mloc_blocked_attacks'}) do
         local entry = utilities.safe_clone(block_template)
         entry.template_name, entry.id, entry.name = entry.name, 'block_' .. i, label
@@ -1983,6 +1986,8 @@ do
         and saved.override.filter_function_string == 'return false' and saved.manual.filters[1] == legacy_attack
         and saved.sparse.filters[1] == legacy_attack and saved.sparse.filters[3] == 'true')
     assert(saved.shots.filters[1] == shots.filters[1] and saved.shots.values == shots.values)
+    assert(saved.shots_named.name == mod:localize(shots.name)
+        and saved.shots_named.values[1].label == shots.values[1].label)
     assert(saved.shots_override.filters[1] == old_shots_filter and saved.shots_custom.filters[1] == old_shots_filter)
     assert(saved.suppression.name == 'My suppression' and saved.suppression.rows[1] == 'suppression_severity'
         and #saved.suppression.rows == 1
