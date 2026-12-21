@@ -190,17 +190,13 @@ report_templates = {
         dataset_name = "mloc_dataset_slot_events",
         report_type = "pivot_table",
         columns = {"player"},
-        rows = {"slot_name", "event"},
+        rows = {"slot_name"},
         values = {
-            {
-                field_name = "player",
-                type = "count",
-                label = mod:localize("mloc_slot_changes"),
-                visible = true,
-                format = "number"
-            },
+            {field_name = "slot_changes", type = "sum", label = "mloc_slot_changes", visible = true, format = "number"},
+            {field_name = "observed_slot_seconds", type = "sum", label = "mloc_observed_slot_time",
+                visible = true, format = "duration"},
         },
-        filters = {"player ~ nil"},
+        filters = {"arg1.player ~ nil and arg1.slot_changes ~ nil"},
     },
     player_abilities_report = {
         name = "mloc_player_abilities_report",

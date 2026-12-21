@@ -1002,6 +1002,11 @@ return {
 		["zh-cn"] = "远程",
 		["zh-tw"] = "遠程",
 	},
+	mloc_observed_slot_time = {
+		en = "Observed time held",
+		["zh-cn"] = "观测到的持用时长",
+		["zh-tw"] = "觀測到的持用時長",
+	},
 	mloc_slot_changes = {
 		en = "Slot changes",
 		["zh-cn"] = "装备栏切换",

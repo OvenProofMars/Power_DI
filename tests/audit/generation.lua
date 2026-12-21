@@ -856,6 +856,41 @@ local function generate_report(session, template, cache_hit)
 end
 
 do
+    local template = stock_report('mloc_player_slots_report', 'slots')
+    local archive = session('slots')
+    archive.datasources.PlayerProfiles = {
+        local_unit = {name = 'Local', character_id = 'local_player'},
+        remote_unit = {name = 'Remote', character_id = 'remote_player'},
+        replacement = {name = 'Local', character_id = 'local_player'},
+    }
+    local function event(unit, name, slot, time)
+        return {player_unit_uuid = unit, event = 'player_' .. name, slot_name = slot, time = time}
+    end
+    local primary, secondary, other = 'slot_primary', 'slot_secondary', 'slot_pocketable'
+    archive.datasources.VisualLoadoutSystem = {
+        event('local_unit', 'wield_slot_local', primary, 10),
+        event('remote_unit', 'unwield_slot', primary, 10),
+        event('remote_unit', 'wield_slot', secondary, 11),
+        event('local_unit', 'wield_slot_local', primary, 12),
+        event('local_unit', 'unwield_slot_local', primary, 14),
+        event('local_unit', 'wield_slot_local', secondary, 15),
+        event('remote_unit', 'wield_slot', primary, 15),
+        event('remote_unit', 'unwield_slot', secondary, 15),
+        event('remote_unit', 'unwield_slot', primary, 18),
+        event('local_unit', 'unwield_slot_local', secondary, 20),
+        event('replacement', 'wield_slot_local', other, 30),
+    }
+    local rows = generate_report(archive, template, false).child_rows
+    local p, s = rows['slot primary'].child_columns, rows['slot secondary'].child_columns
+    assert(p.local_player.values[1] == '0' and p.local_player.values[2] == '0:04.0')
+    assert(s.local_player.values[1] == '1' and s.local_player.values[2] == '0:05.0')
+    assert(s.remote_player.values[1] == '0' and s.remote_player.values[2] == '0:04.0')
+    assert(p.remote_player.values[1] == '1' and p.remote_player.values[2] == '0:03.0')
+    local tail = rows['slot pocketable'].child_columns.local_player.values
+    assert(tail[1] == '0' and tail[2] == '—')
+end
+
+do
     local template = stock_report('mloc_player_suppression_report', 'suppression')
     local pivot = generate_report(enriched, template, false)
     local low, high = pivot.child_rows.low, pivot.child_rows.high
@@ -1895,6 +1930,12 @@ do
     saved.suppression_grouped.rows[2] = 'suppression_source'
     saved.suppression_grouped_custom = utilities.safe_clone(saved.suppression_grouped)
     saved.suppression_grouped_custom.values[1].label = 'My count'
+    local old_slots = stock_report('mloc_player_slots_report', 'legacy-slots')
+    old_slots.template_name = old_slots.name
+    old_slots.rows, old_slots.filters = {'slot_name', 'event'}, {'player ~ nil'}
+    old_slots.values = {measure('player', 'count', 'Slot changes', true, 'number')}
+    saved.slots, saved.slots_custom = old_slots, utilities.safe_clone(old_slots)
+    saved.slots_custom.filters[2] = 'true'
     local experimental = stock_report('mloc_player_abilities_report', 'experimental-abilities')
     experimental.template_name, experimental.name = experimental.name, 'Abilities'
     experimental.rows = {'ability_type', 'ability_name'}
@@ -1949,6 +1990,9 @@ do
     assert(saved.suppression_custom.rows[1] == 'suppression_type')
     assert(#saved.suppression_grouped.rows == 1 and saved.suppression_grouped.rows[1] == 'suppression_severity')
     assert(saved.suppression_grouped_custom.rows[2] == 'suppression_source')
+    assert(#saved.slots.rows == 1 and saved.slots.values[1].field_name == 'slot_changes'
+        and saved.slots.values[2].field_name == 'observed_slot_seconds')
+    assert(saved.slots_custom.rows[2] == 'event' and saved.slots_custom.values[1].type == 'count')
     local ability_template = stock_report('mloc_player_abilities_report', 'charges')
     assert(saved.experimental.name == 'Abilities' and #saved.experimental.rows == 1
         and saved.experimental.filters[1] == ability_template.filters[1]

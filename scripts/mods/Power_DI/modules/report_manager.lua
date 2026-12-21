@@ -183,6 +183,7 @@ end
 local sum_availability = {
     mloc_dataset_attack_reports = {health_damage = "complete"},
     mloc_dataset_player_status = {observed_state_seconds = "observed"},
+    mloc_dataset_slot_events = {observed_slot_seconds = "observed"},
 }
 
 local function accumulate(column, measures, item, availability)

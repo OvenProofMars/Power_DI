@@ -158,6 +158,22 @@ local function matches_old_suppression_layout(report)
     return false
 end
 
+local previous_slot_values = {
+    {field_name = "player", type = "count", label_key = "changes", visible = true, format = "number"},
+}
+local slot_labels = {"Slot changes", "装备栏切换", "裝備欄切換", "mloc_slot_changes"}
+
+local function matches_old_slot_layout(report)
+    local columns, rows = report.columns, report.rows
+    if type(columns) ~= "table" or table.size(columns) ~= 1 or columns[1] ~= "player"
+        or type(rows) ~= "table" or table.size(rows) ~= 2
+        or rows[1] ~= "slot_name" or rows[2] ~= "event" then return false end
+    for _, label in ipairs(slot_labels) do
+        if stock_values(report.values, previous_slot_values, {changes = label}) then return true end
+    end
+    return false
+end
+
 local experimental_ability_filter = "arg1.player ~ nil and (arg1.observed_casts ~ nil or arg1.observed_charge_drops ~ nil or arg1.legacy_ability_events ~ nil)"
 local experimental_ability_values = {
     {field_name = "observed_casts", type = "sum", label = "observed_casts", visible = true, format = "number"},
@@ -193,6 +209,7 @@ return function(saved, builtins, clone)
     local tagging = builtins.player_tagging_report
     local abilities = builtins.player_abilities_report
     local suppression = builtins.player_suppression_report
+    local slots = builtins.player_slots_report
     for _, report in pairs(saved) do
         if stock_buff_report.matches_legacy(report) then
             local uptime = stock_buff_report.uptime
@@ -274,6 +291,10 @@ return function(saved, builtins, clone)
         end
         if matches_stock_filter(report, suppression, suppression.filters[1]) and matches_old_suppression_layout(report) then
             report.rows, report.values = clone(suppression.rows), clone(suppression.values)
+            changed = true
+        end
+        if matches_stock_filter(report, slots, "player ~ nil") and matches_old_slot_layout(report) then
+            report.rows, report.values, report.filters = clone(slots.rows), clone(slots.values), clone(slots.filters)
             changed = true
         end
         if matches_stock_filter(report, abilities, experimental_ability_filter)

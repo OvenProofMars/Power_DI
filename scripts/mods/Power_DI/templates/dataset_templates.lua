@@ -394,40 +394,48 @@ local blocked_attacks = function(data)
 end
 
 local slots = function(data)
-    local PlayerProfiles = {}
-    return data:append_dataset("VisualLoadoutSystem")
-    :next(
-        function()
-            return data:iterate_datasource("PlayerProfiles",
-            function(k,v)
-                PlayerProfiles[k] = v
-            end
-        )
-        end
-    )
-    :next(function()
-        return data:iterate_dataset(
-            function(k,v)
-                local player_profile_lookup = PlayerProfiles[v.player_unit_uuid]
-                v.player_name = player_profile_lookup and player_profile_lookup.name
-                v.player = player_profile_lookup and player_profile_lookup.character_id
+    local profiles = data.datasources.PlayerProfiles or {}
+    local by_unit = {}
+    return data:append_dataset("VisualLoadoutSystem"):next(function()
+        return data:iterate_dataset(function(_, row)
+            local unit, event, slot, time = row.player_unit_uuid, row.event, row.slot_name, row.time
+            local profile = profiles[unit]
+            row.player_name = profile and profile.name
+            row.player = profile and profile.character_id
 
-                local event = v.event
-                v.event = event and string.gsub(event,"_"," ")
-                local slot_name = v.slot_name
-                v.slot_name = slot_name and string.gsub(slot_name,"_"," ")
-
-                v.player_unit_uuid = nil
-                v.player_unit_position = nil
+            local wield = event == "player_wield_slot" or event == "player_wield_slot_local"
+            local unwield = event == "player_unwield_slot" or event == "player_unwield_slot_local"
+            if unit and (wield or unwield) then
+                local state = by_unit[unit]
+                if type(slot) ~= "string" or slot == "" or type(time) ~= "number"
+                    or not (time >= 0 and time < math.huge) then
+                    by_unit[unit] = nil
+                else
+                    if not state or time < state.last_time then
+                        state = {}
+                        by_unit[unit] = state
+                    end
+                    local held = state.held
+                    if held and (wield or slot == state.slot) then
+                        -- Only credit an interval bounded by slot observations.
+                        held.observed_slot_seconds = time - held.time
+                        state.held = nil
+                    end
+                    if wield then
+                        -- The first wield can be join sync, not a switch. Unwield does
+                        -- not erase the previous wielded slot or count as a switch.
+                        row.slot_changes = state.slot and state.slot ~= slot and 1 or 0
+                        state.slot, state.held = slot, row
+                    end
+                    state.last_time = time
+                end
             end
-        )
-    end
-    )
-    :next(
-        function()
-            data:complete_dataset()
-        end
-    )
+
+            row.event = event and event:gsub("_", " ")
+            row.slot_name = type(slot) == "string" and slot:gsub("_", " ") or nil
+            row.player_unit_uuid, row.player_unit_position = nil, nil
+        end)
+    end):next(function() data:complete_dataset() end)
 end
 
 local player_abilities = function(data)
@@ -859,6 +867,8 @@ dataset_templates = {
             player = "player",
             event = "string",
             slot_name = "string",
+            slot_changes = "number",
+            observed_slot_seconds = "number",
             time = "number",
         }
     },
