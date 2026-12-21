@@ -144,19 +144,12 @@ report_templates = {
         dataset_name = "mloc_dataset_tagging",
         report_type = "pivot_table",
         columns = {"player"},
-        rows = {"tag_type", "target_type", "target_class", "target_name"},
+        rows = {"target_kind", "tag_type", "target_type", "target_class", "target_name"},
         values = {
-            {
-                field_name = "target_name",
-                type = "count",
-                label = mod:localize("mloc_total_tags"),
-                visible = true,
-                format = "number"
-            },
+            {field_name = "tags_placed", type = "sum", label = "tags_placed", visible = true, format = "number"},
+            {field_name = "tag_replies_received", type = "sum", label = "tag_replies_received", visible = true, format = "number"},
         },
-        filters = {
-            "event = \"set smart tag\" and player ~ nil"
-        },
+        filters = {"arg1.player ~ nil and (arg1.tags_placed = 1 or arg1.tag_replies_received = 1)"},
     },
     player_suppression_report = {
         name = "mloc_player_suppression_report",

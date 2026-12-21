@@ -428,6 +428,9 @@ do
     local interactions = pdi.report_manager.get_report_template('mloc_player_interactions_report')
     interactions.id, interactions.template_name, interactions.name = 'interaction-categories', interactions.name, 'Interactions'
     pdi.report_manager.get_user_reports()[interactions.id] = interactions
+    local tagging = pdi.report_manager.get_report_template('mloc_player_tagging_report')
+    tagging.id, tagging.template_name, tagging.name = 'tagging-targets', tagging.name, 'Tagging'
+    pdi.report_manager.get_user_reports()[tagging.id] = tagging
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -449,6 +452,12 @@ do
             event = 'interaction_stopped', result = 'success'},
         {interaction_type = 'decoding', interactor_unit_uuid = 'unit',
             event = 'interaction_stopped', result = 'success'},
+    }
+    measured.datasources.SmartTagSystem = {
+        {event = 'set_smart_tag', template_name = 'location_ping', tagger_unit_uuid = 'unit', target_location = {1, 2, 3}},
+        {event = 'set_smart_tag', template_name = 'enemy', tagger_unit_uuid = 'unit'},
+        {event = 'smart_tag_reply', template_name = 'location_ping', tagger_unit_uuid = 'unit',
+            replier_unit_uuid = 'teammate', reply_name = 'follow_you', target_location = {1, 2, 3}},
     }
     measured.datasources.PlayerUnitStatus = {
         {player_unit_uuid = 'unit', state_name = 'walking', time = 2},
@@ -612,6 +621,21 @@ do
     engine.click(rows[3])
     assert(visible_labels() == 'Successful interactions,Teammate assistance,revive,Alex,Mission objectives')
     assert(cell(values[4], 1) == '1')
+
+    engine.click(tagging.id)
+    report_view:update(0, 0)
+    pump()
+    assert(visible_labels() == 'Tags placed,Replies received')
+    rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(cell(values[1], 1) == '2')
+    for i, widget in ipairs(rows) do
+        if label(widget) == 'Replies received' then
+            assert(cell(values[i], 1) == '1')
+            engine.click(widget)
+            break
+        end
+    end
+    assert(visible_labels() == 'Tags placed,Replies received,Position pings,Unresolved targets')
 
     pdi.lookup_manager = original_lookups
     engine.click(stock.id)

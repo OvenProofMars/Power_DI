@@ -1213,7 +1213,7 @@ end
 
 local tags = generate_report(enriched, tag_template, false)
 assert(tags.child_columns.id.values[1] == '1')
-assert(spitter_values(tags.child_rows.enemy)[1] == '1')
+assert(spitter_values(tags.child_rows.mloc_tag_known_target.child_rows.enemy)[1] == '1')
 assert(spitter_values(generate_report(enriched, block_template, false).child_rows.unknown.child_rows['~missing'])[1] == '1')
 generate_report(s, report, true)
 
@@ -1318,6 +1318,39 @@ do
     assert(objectives.decoding.child_rows['control panel'].child_columns.sam.values[1] == '1')
     assert(objectives['setup breach charge'].child_rows.mloc_interaction_unknown_object.child_columns.sam.values[1] == '1')
     assert(pivot.child_rows.mloc_interaction_other.child_rows['health station'].child_columns.sam.values[1] == '1')
+end
+
+do
+    local archive = session('tag-targets')
+    archive.datasources.PlayerProfiles = {p = {character_id = 'tagger'}, q = {character_id = 'replier', name = 'Alex'}}
+    archive.datasources.UnitSpawnerManager = enriched.datasources.UnitSpawnerManager
+    local function tag(event, kind, target, replier, location)
+        return {event = event, template_name = kind, tagger_unit_uuid = 'p', target_unit_uuid = target,
+            replier_unit_uuid = replier, reply_name = replier and 'ok', target_location = location}
+    end
+    local events = {
+        tag('set_smart_tag', 'enemy', 'e'),
+        tag('set_smart_tag', 'location_ping', nil, nil, {1, 2, 3}),
+        tag('set_smart_tag', 'enemy', 'missing', nil, {1, 2, 3}),
+        tag('smart_tag_reply', 'enemy', 'e', 'q'),
+        tag('smart_tag_reply', 'enemy', 'e', 'p'),
+        tag('smart_tag_reply', 'enemy', 'e'),
+        tag('set_smart_tag_hot_join', 'enemy', 'e'),
+        tag('remove_smart_tag', 'enemy', 'e'),
+    }
+    events[7].replies = {q = 'ok'}
+    archive.datasources.SmartTagSystem = events
+    local pivot = generate_report(archive, tag_template, false)
+    local totals = pivot.child_columns.tagger.values
+    assert(totals[1] == '3' and totals[2] == '1' and not pivot.child_columns.replier)
+    local groups = pivot.child_rows
+    local known = groups.mloc_tag_known_target.child_rows.enemy.child_rows.mloc_specialist
+        .child_rows.loc_breed_fixture_spitter.child_rows.loc_breed_fixture_spitter.child_columns.tagger.values
+    assert(known[1] == '1' and known[2] == '1')
+    assert(groups.mloc_tag_position.child_columns.tagger.values[1] == '1')
+    assert(groups.mloc_tag_unresolved_target.child_columns.tagger.values[1] == '1')
+    local reply = archive.datasets[tag_template.dataset_name][4]
+    assert(reply.replier_player == 'replier' and reply.replier_name == 'Alex' and reply.reply_name == 'ok')
 end
 
 local damage_report = stock_report('mloc_attack_report', 'damage-category-revisions')
@@ -1825,6 +1858,17 @@ do
     end
     saved.interactions_custom = utilities.safe_clone(saved.interactions_1)
     saved.interactions_custom.filters[2] = 'true'
+    local tag_labels = {'Total tags', '总标记', '總標記次數', 'mloc_total_tags'}
+    for i, label in ipairs(tag_labels) do
+        local entry = utilities.safe_clone(tag_template)
+        entry.template_name, entry.id, entry.name = entry.name, 'legacy_tag_' .. i, label
+        entry.rows = {'tag_type', 'target_type', 'target_class', 'target_name'}
+        entry.filters = {'event = "set smart tag" and player ~ nil'}
+        entry.values = {measure('target_name', 'count', label, true, 'number')}
+        saved[entry.id] = entry
+    end
+    saved.tag_custom = utilities.safe_clone(saved.legacy_tag_1)
+    saved.tag_custom.rows[4] = 'reason'
     reports.register_report({name = builtin.name, filters = {'false'}})
     assert(reports.get_user_reports() == saved and saves == 1)
     reports.register_report(builtin)
@@ -1889,6 +1933,13 @@ do
     end
     assert(saved.interactions_custom.rows[1] == 'interaction_type'
         and saved.interactions_custom.values[1].label == 'Interactions')
+    for i, label in ipairs(tag_labels) do
+        local entry = saved['legacy_tag_' .. i]
+        assert(entry.id == 'legacy_tag_' .. i and entry.name == label
+            and entry.rows[1] == 'target_kind' and entry.filters[1] == tag_template.filters[1]
+            and entry.values[2].field_name == 'tag_replies_received')
+    end
+    assert(saved.tag_custom.rows[4] == 'reason' and saved.tag_custom.values[1].type == 'count')
     local uptime_template = reports.get_report_template('mloc_player_buffs_report')
     for _, key in ipairs({'previous_uptime', 'categorized_uptime'}) do
         assert(saved[key].id == key and saved[key].name == 'Previously saved'

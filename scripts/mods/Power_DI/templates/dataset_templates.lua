@@ -245,14 +245,29 @@ local tagging = function(data)
                 local tagger_profile_lookup = PlayerProfiles[v.tagger_unit_uuid]
                 v.player_name = tagger_profile_lookup and tagger_profile_lookup.name
                 v.player = tagger_profile_lookup and tagger_profile_lookup.character_id
+                local replier = PlayerProfiles[v.replier_unit_uuid]
+                v.replier_player = replier and replier.character_id
+                v.replier_name = replier and replier.name
+                v.tags_placed = v.event == "set_smart_tag" and 1 or 0
+                -- Hot-join rows contain a reply snapshot, not new reply callbacks.
+                v.tag_replies_received = v.event == "smart_tag_reply" and v.replier_unit_uuid ~= nil
+                    and v.replier_unit_uuid ~= v.tagger_unit_uuid
+                    and (not v.replier_player or v.replier_player ~= v.player) and 1 or 0
                 
                 v.tagger_unit_uuid = nil
                 v.tagger_unit_position = nil
 
                 local target_lookup = UnitSpawnerManager[v.target_unit_uuid]
-                if target_lookup then
-                    local unit_name = target_lookup.unit_name
-                    local minion_lookup = unit_name and minion_categories[unit_name]
+                local target_profile = PlayerProfiles[v.target_unit_uuid]
+                local unit_name = target_lookup and target_lookup.unit_name
+                if v.template_name == "location_ping" or (not v.target_unit_uuid and v.target_location) then
+                    v.target_kind = "mloc_tag_position"
+                elseif target_profile and target_profile.name then
+                    v.target_kind = "mloc_tag_known_target"
+                    v.target_name = target_profile.name
+                elseif unit_name and unit_name ~= "" then
+                    v.target_kind = "mloc_tag_known_target"
+                    local minion_lookup = minion_categories and minion_categories[unit_name]
                     if minion_lookup then
                         v.target_name = minion_lookup.display_name
                         v.target_type = minion_lookup.type
@@ -264,9 +279,7 @@ local tagging = function(data)
                         v.target_class = target_name
                     end
                 else
-                    v.target_name = "Level unit"
-                    v.target_type = "Level unit"
-                    v.target_class = "Level unit"
+                    v.target_kind = "mloc_tag_unresolved_target"
                 end
                 
                 v.target_unit_uuid = nil
@@ -777,8 +790,14 @@ dataset_templates = {
             target_name = "string",
             target_type = "string",
             target_class = "string",
+            target_kind = "string",
             event = "string",
             tag_type = "string",
+            tags_placed = "number",
+            tag_replies_received = "number",
+            replier_player = "player",
+            replier_name = "string",
+            reply_name = "string",
             reason = "string",
             time = "number",
             tag_id = "number",

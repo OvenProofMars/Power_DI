@@ -907,6 +907,36 @@ return {
 		["zh-cn"] = "总标记",
 		["zh-tw"] = "總標記次數",
 	},
+	tags_placed = {
+		en = "Tags placed",
+		["zh-cn"] = "发出的标记",
+		["zh-tw"] = "發出的標記",
+	},
+	tag_replies_received = {
+		en = "Replies received",
+		["zh-cn"] = "收到的回复",
+		["zh-tw"] = "收到的回覆",
+	},
+	target_kind = {
+		en = "Target kind",
+		["zh-cn"] = "标记目标类别",
+		["zh-tw"] = "標記目標類別",
+	},
+	mloc_tag_position = {
+		en = "Position pings",
+		["zh-cn"] = "地点标记",
+		["zh-tw"] = "地點標記",
+	},
+	mloc_tag_known_target = {
+		en = "Known targets",
+		["zh-cn"] = "已识别目标",
+		["zh-tw"] = "已識別目標",
+	},
+	mloc_tag_unresolved_target = {
+		en = "Unresolved targets",
+		["zh-cn"] = "未识别目标",
+		["zh-tw"] = "未識別目標",
+	},
 	mloc_suppression = {
 		en = "Suppression",
 		["zh-cn"] = "压制",

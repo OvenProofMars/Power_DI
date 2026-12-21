@@ -122,6 +122,23 @@ local function matches_old_interaction_layout(report)
     return false
 end
 
+local previous_tag_values = {
+    {field_name = "target_name", type = "count", label_key = "tags", visible = true, format = "number"},
+}
+local tag_labels = {"Total tags", "总标记", "總標記次數", "mloc_total_tags"}
+
+local function matches_old_tag_layout(report)
+    local columns, rows = report.columns, report.rows
+    if type(columns) ~= "table" or table.size(columns) ~= 1 or columns[1] ~= "player"
+        or type(rows) ~= "table" or table.size(rows) ~= 4
+        or rows[1] ~= "tag_type" or rows[2] ~= "target_type"
+        or rows[3] ~= "target_class" or rows[4] ~= "target_name" then return false end
+    for _, label in ipairs(tag_labels) do
+        if stock_values(report.values, previous_tag_values, {tags = label}) then return true end
+    end
+    return false
+end
+
 local function matches_stock_filter(report, builtin, expected)
     local filters = report.filters
     return report.template_name == builtin.name and report.filter_function_string == nil
@@ -137,6 +154,7 @@ return function(saved, builtins, clone)
     local blocked = builtins.player_blocked_report
     local status = builtins.player_status_report
     local interactions = builtins.player_interactions_report
+    local tagging = builtins.player_tagging_report
     for _, report in pairs(saved) do
         if stock_buff_report.matches_legacy(report) then
             local uptime = stock_buff_report.uptime
@@ -210,6 +228,10 @@ return function(saved, builtins, clone)
         end
         if matches_stock_filter(report, interactions, interactions.filters[1]) and matches_old_interaction_layout(report) then
             report.rows, report.values = clone(interactions.rows), clone(interactions.values)
+            changed = true
+        end
+        if matches_stock_filter(report, tagging, 'event = "set smart tag" and player ~ nil') and matches_old_tag_layout(report) then
+            report.rows, report.values, report.filters = clone(tagging.rows), clone(tagging.values), clone(tagging.filters)
             changed = true
         end
     end
