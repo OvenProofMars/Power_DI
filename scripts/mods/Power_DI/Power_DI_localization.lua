@@ -403,6 +403,11 @@ return {
 		["zh-cn"] = "数字",
 		["zh-tw"] = "數字",
 	},
+	mloc_edit_item_format_duration = {
+		en = "Duration",
+		["zh-cn"] = "时长",
+		["zh-tw"] = "時長",
+	},
 	mloc_edit_item_format_percent = {
 		en = "Percent",
 		["zh-cn"] = "百分比",
@@ -846,6 +851,21 @@ return {
 		en = "States",
 		["zh-cn"] = "状态",
 		["zh-tw"] = "狀態",
+	},
+	mloc_observed_state_time = {
+		en = "Observed state time",
+		["zh-cn"] = "观测到的状态时长",
+		["zh-tw"] = "觀測到的狀態時長",
+	},
+	state_entries = {
+		en = "State entries",
+		["zh-cn"] = "进入状态次数",
+		["zh-tw"] = "進入狀態次數",
+	},
+	observed_state_seconds = {
+		en = "Observed state seconds",
+		["zh-cn"] = "观测到的状态秒数",
+		["zh-tw"] = "觀測到的狀態秒數",
 	},
 	mloc_interactions = {
 		en = "Interactions",

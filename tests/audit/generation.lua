@@ -1245,6 +1245,53 @@ do
     assert(generate_report(archive, held_only, false).child_columns.id.values[1] == '1')
 end
 
+do
+    local archive = session('state-intervals')
+    archive.datasources.PlayerProfiles = {
+        first = {character_id = 'p'}, respawn = {character_id = 'p'}, second = {character_id = 'q'},
+    }
+    local function state(unit, time, name, previous)
+        return {player_unit_uuid = unit, time = time, state_name = name, previous_state_name = previous}
+    end
+    local events = {
+        state('first', 10, 'walking'),
+        state('second', 20, 'pounced'),
+        state('first', 12, 'knocked_down', 'walking'),
+        state('second', 79.99, 'falling', 'pounced'),
+        state('first', 17.25, 'dodging', 'knocked_down'),
+        state('first', 17.25, 'stunned', 'dodging'),
+        state('first', 18, 'falling', 'stunned'),
+        state('first', 100, 'walking'), -- No closing observation before the new baseline.
+        state('first', 101, 'jumping', 'walking'),
+        state('first', 5, 'stunned', 'jumping'), -- Clock reset.
+        state('first', 6, 'sprinting', 'walking'), -- Discontinuous state chain.
+        state('respawn', 110, 'knocked_down'),
+        state('respawn', 111, 'dummy', 'knocked_down'),
+        state('respawn', 112, 'walking', 'dummy'),
+        state('respawn', 113, 'pounced', 'walking'),
+    }
+    archive.datasources.PlayerUnitStatus = events
+    local template = stock_report('mloc_player_status_report', 'status-intervals')
+    local pivot = generate_report(archive, template, false)
+    local data = archive.datasets[template.dataset_name]
+    assert(data[1].state_entries == 0 and data[1].observed_state_seconds == 2)
+    assert(data[3].state_entries == 1 and data[3].observed_state_seconds == 5.25)
+    assert(data[5].observed_state_seconds == 0 and data[6].observed_state_seconds == 0.75)
+    for _, i in ipairs({4, 7, 9, 10, 11, 12, 13, 15}) do
+        assert(data[i].observed_state_seconds == nil, 'unexpected interval at ' .. i)
+    end
+    assert(data[8].state_entries == 0 and data[10].state_entries == 0 and data[11].state_entries == 0)
+    assert(events[1].state_entries == nil and events[3].state_name == 'knocked_down')
+    assert(pivot.child_columns.p.values[1] == '0:10.0' and pivot.child_columns.p.values[2] == '6')
+    assert(pivot.child_columns.q.values[1] == '1:00.0' and pivot.child_columns.q.values[2] == '1')
+    local disabled = pivot.child_rows.mloc_disabled_player_state.child_rows
+    assert(disabled['knocked down'].child_columns.p.values[1] == '0:05.3')
+    assert(disabled.pounced.child_columns.p.values[1] == '—' and disabled.pounced.child_columns.p.values[2] == '1')
+    assert(disabled.pounced.child_columns.q.values[1] == '1:00.0' and disabled.pounced.child_columns.q.values[2] == '0')
+    assert(not pivot.child_rows.mloc_other)
+    generate_report(archive, template, true)
+end
+
 local damage_report = stock_report('mloc_attack_report', 'damage-category-revisions')
 local function damage_archive(session_id, hits)
     local archive = {info = {session_id = session_id}, datasources = {
@@ -1728,6 +1775,17 @@ do
     end
     saved.block_custom = utilities.safe_clone(saved.block_1)
     saved.block_custom.filters[2] = 'true'
+    local status_template = reports.get_report_template('mloc_player_status_report')
+    local state_labels = {'States', '状态', '狀態', 'mloc_states'}
+    for i, label in ipairs(state_labels) do
+        local entry = utilities.safe_clone(status_template)
+        entry.template_name, entry.id, entry.name = entry.name, 'status_' .. i, label
+        entry.filters = {'player ~ nil'}
+        entry.values = {measure('state_name', 'count', label, true, 'number')}
+        saved[entry.id] = entry
+    end
+    saved.status_custom = utilities.safe_clone(saved.status_1)
+    saved.status_custom.values[1].label = 'My entry count'
     reports.register_report({name = builtin.name, filters = {'false'}})
     assert(reports.get_user_reports() == saved and saves == 1)
     reports.register_report(builtin)
@@ -1776,6 +1834,14 @@ do
             and entry.values[1].label == 'mloc_blocked_attacks')
     end
     assert(saved.block_custom.rows[1] == 'enemy_type' and saved.block_custom.filters[2] == 'true')
+    for i, label in ipairs(state_labels) do
+        local entry = saved['status_' .. i]
+        assert(entry.id == 'status_' .. i and entry.name == label
+            and entry.filters[1] == status_template.filters[1]
+            and utilities.hash(entry.values) == utilities.hash(status_template.values))
+    end
+    assert(saved.status_custom.values[1].label == 'My entry count' and #saved.status_custom.values == 1
+        and saved.status_custom.filters[1] == 'player ~ nil')
     local uptime_template = reports.get_report_template('mloc_player_buffs_report')
     for _, key in ipairs({'previous_uptime', 'categorized_uptime'}) do
         assert(saved[key].id == key and saved[key].name == 'Previously saved'

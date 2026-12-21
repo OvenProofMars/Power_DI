@@ -110,6 +110,13 @@ local formatters = {
         if value ~= value or value == math.huge or value == -math.huge then value = 0 end
         return string.format("%.1f%%", value * 100)
     end,
+    duration = function(value)
+        local magnitude = math.abs(value)
+        if not (magnitude < math.huge) then return "—" end
+        local tenths = math.floor(magnitude * 10 + 0.5)
+        return string.format("%s%d:%02d.%d", value < 0 and "-" or "",
+            math.floor(tenths / 600), math.floor(tenths / 10) % 60, tenths % 10)
+    end,
 }
 
 local function generate_field_format_functions(template)
@@ -173,7 +180,12 @@ local function mark_unavailable(column, index)
     unavailable[index] = true
 end
 
-local function accumulate(column, measures, item, combat)
+local sum_availability = {
+    mloc_dataset_attack_reports = {health_damage = "complete"},
+    mloc_dataset_player_status = {observed_state_seconds = "observed"},
+}
+
+local function accumulate(column, measures, item, availability)
     local values = column.values
     if not values then
         values = {}
@@ -182,10 +194,12 @@ local function accumulate(column, measures, item, combat)
     for index, measure in ipairs(measures) do
         if measure.type == "sum" then
             local operand = item[measure.field_name]
-            if combat and measure.field_name == "health_damage" and operand == nil then
-                mark_unavailable(column, index)
+            local policy = availability and availability[measure.field_name]
+            if operand == nil and policy then
+                if policy == "complete" or values[index] == nil then mark_unavailable(column, index) end
             else
                 values[index] = (values[index] or 0) + (operand or 0)
+                if policy == "observed" and column.unavailable then column.unavailable[index] = nil end
             end
         elseif measure.type == "count" then
             values[index] = (values[index] or 0) + 1
@@ -220,6 +234,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
 
     local output_data = report_output.data
     local combat = template.dataset_name == "mloc_dataset_attack_reports"
+    local availability = sum_availability[template.dataset_name]
     local uptime = template.dataset_name == stock_buff_report.uptime.dataset_name
     local blocks = template.dataset_name == "mloc_dataset_blocked_attacks"
     local stock_uptime = uptime and stock_buff_report.matches_uptime(template)
@@ -273,7 +288,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                     current_totals_output.player_name = item.player_name
                 end
 
-                accumulate(current_totals_output, template.values, item, combat)
+                accumulate(current_totals_output, template.values, item, availability)
             end
 
             local current_row_output = output_data
@@ -301,7 +316,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
                             column = {}
                             columns[column_value] = column
                         end
-                        accumulate(column, template.values, item, combat)
+                        accumulate(column, template.values, item, availability)
                     end
                 end
             end

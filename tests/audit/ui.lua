@@ -422,6 +422,9 @@ do
     local blocks = pdi.report_manager.get_report_template('mloc_player_blocked_report')
     blocks.id, blocks.template_name, blocks.name = 'block-outcomes', blocks.name, 'Blocked attacks'
     pdi.report_manager.get_user_reports()[blocks.id] = blocks
+    local status = pdi.report_manager.get_report_template('mloc_player_status_report')
+    status.id, status.template_name, status.name = 'status-time', status.name, 'Player Status'
+    pdi.report_manager.get_user_reports()[status.id] = status
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -436,6 +439,11 @@ do
     measured.datasources.PlayerBlockedAttacks = {
         {player_unit_uuid = 'unit', attack_type = 'ranged', block_broken = false},
         {player_unit_uuid = 'unit', attack_type = 'melee', block_broken = true},
+    }
+    measured.datasources.PlayerUnitStatus = {
+        {player_unit_uuid = 'unit', state_name = 'walking', time = 2},
+        {player_unit_uuid = 'unit', state_name = 'knocked_down', previous_state_name = 'walking', time = 4},
+        {player_unit_uuid = 'unit', state_name = 'walking', previous_state_name = 'knocked_down', time = 10.5},
     }
     measured.datasources.PlayerBuffUptime = {
         {kind = 'capture_start'},
@@ -557,6 +565,31 @@ do
     engine.click(rows[2])
     assert(visible_labels() == 'Blocked attacks,Blocks held,Ranged,Guard breaks')
     assert(cell(values[3], 1) == '1')
+
+    engine.click(status.id)
+    report_view:update(0, 0)
+    pump()
+    assert(visible_labels() == 'Observed state time,State entries')
+    rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(cell(values[1], 1) == '0:08.5')
+    engine.click(rows[1])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[2]] and label(rows[2]) == disabled and cell(values[2], 1) == '0:06.5')
+    engine.click(rows[2])
+    engine.draw(report_view)
+    assert(engine.drawn[rows[3]] and label(rows[3]) == 'knocked down' and cell(values[3], 1) == '0:06.5')
+
+    engine.click('report_edit')
+    report_view:update(0, 0)
+    local duration = engine.grid('values_grid')._widgets[1].content
+    assert(duration.child_widgets.format_input_widget.content.selected_id == 'duration')
+    engine.logic('save_button')
+    engine.click('save_button')
+    report_view:update(0, 0)
+    assert(pdi.report_manager.get_user_reports()[status.id].values[1].format == 'duration')
+    finish(assert(disk.active.power_di))
+    report_view:update(0, 0)
+    pump()
 
     pdi.lookup_manager = original_lookups
     engine.click(stock.id)

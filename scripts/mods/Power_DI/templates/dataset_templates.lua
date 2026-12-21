@@ -125,41 +125,43 @@ local attack_reports = function(data)
     return build()
 end
 
-local player_status = function(data)
-    local PlayerProfiles = {}
-    local player_state_categories = data.lookup_proxies.player_state_categories
-    return data:append_dataset("PlayerUnitStatus")
-    :next(
-        function()
-            return data:iterate_datasource("PlayerProfiles",
-            function(k,v)
-                PlayerProfiles[k] = v
-            end
-        )
-        end
-    )
-    :next(
-        function()
-            return data:iterate_dataset(
-                function(k,v)
-                    local player_profile_lookup = PlayerProfiles[v.player_unit_uuid]
-                    v.player_name = player_profile_lookup and player_profile_lookup.name
-                    v.player = player_profile_lookup and player_profile_lookup.character_id
-                    
-                    local state_name = v.state_name
-                    v.state_category = player_state_categories[state_name] or "mloc_other"
-                    v.state_name = string.gsub(state_name,"_", " ")
-                    v.player_unit_uuid = nil
-                    v.player_unit_position = nil
+local function player_status(data)
+    local profiles = data.datasources.PlayerProfiles or {}
+    local categories = data.lookup_proxies.player_state_categories
+    local last_by_unit = {}
+
+    return data:append_dataset("PlayerUnitStatus"):next(function()
+        return data:iterate_dataset(function(_, row)
+            local unit, state, time = row.player_unit_uuid, row.state_name, row.time
+            local profile = profiles[unit]
+            row.player_name = profile and profile.name
+            row.player = profile and profile.character_id
+            row.state_entries = 0
+
+            local named = type(state) == "string" and state ~= "" and state ~= "dummy"
+            if unit then
+                if named and type(time) == "number" and time >= 0 and time < math.huge then
+                    local last = last_by_unit[unit]
+                    -- First observations (including new recording segments) only set a baseline.
+                    if last and row.previous_state_name == last.state and state ~= last.state and time >= last.row.time then
+                        last.row.observed_state_seconds = time - last.row.time
+                        row.state_entries = 1
+                    end
+                    if not last then
+                        last = {}
+                        last_by_unit[unit] = last
+                    end
+                    last.state, last.row = state, row
+                else
+                    last_by_unit[unit] = nil
                 end
-            )
-        end
-    )
-    :next(
-        function()
-            data:complete_dataset()
-        end
-    )
+            end
+
+            row.state_category = categories and categories[state] or "mloc_other"
+            if type(state) == "string" then row.state_name = state:gsub("_", " ") end
+            row.player_unit_uuid, row.player_unit_position = nil, nil
+        end)
+    end):next(function() data:complete_dataset() end)
 end
 
 local player_interactions = function(data)
@@ -726,6 +728,8 @@ dataset_templates = {
             state_name = "string",
             previous_state_name = "string",
             time = "number",
+            state_entries = "number",
+            observed_state_seconds = "number",
         },
     },
     player_interactions = {

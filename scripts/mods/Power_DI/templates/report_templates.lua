@@ -112,19 +112,13 @@ report_templates = {
         dataset_name = "mloc_dataset_player_status", 
         report_type = "pivot_table",
         columns = {"player"},
-        rows = {"state_category", "state_name",},
+        rows = {"state_category", "state_name"},
         values = {
-            {
-                field_name = "state_name",
-                type = "count",
-                label = mod:localize("mloc_states"),
-                visible = true,
-                format = "number"
-            },
+            {field_name = "observed_state_seconds", type = "sum", label = "mloc_observed_state_time",
+                visible = true, format = "duration"},
+            {field_name = "state_entries", type = "sum", label = "state_entries", visible = true, format = "number"},
         },
-        filters = {
-            "player ~ nil"
-        },
+        filters = {'arg1.player ~ nil and arg1.state_name ~ nil and arg1.state_name ~ "" and arg1.state_name ~ "dummy"'},
     },
     player_interactions_report = {
         name = "mloc_player_interactions_report",

@@ -403,6 +403,10 @@ local function get_dropdown_options(dropdown_name)
             id = "percentage",
             display_name = mod:localize("mloc_edit_item_format_percent")
         },
+        {
+            id = "duration",
+            display_name = mod:localize("mloc_edit_item_format_duration")
+        },
     }
 
     options_lookup.boolean = {
