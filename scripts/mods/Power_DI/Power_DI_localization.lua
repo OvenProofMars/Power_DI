@@ -872,6 +872,36 @@ return {
 		["zh-cn"] = "交互",
 		["zh-tw"] = "互動",
 	},
+	mloc_successful_interactions = {
+		en = "Successful interactions",
+		["zh-cn"] = "成功交互",
+		["zh-tw"] = "成功互動",
+	},
+	mloc_interaction_assistance = {
+		en = "Teammate assistance",
+		["zh-cn"] = "协助队友",
+		["zh-tw"] = "協助隊友",
+	},
+	mloc_interaction_objectives = {
+		en = "Mission objectives",
+		["zh-cn"] = "任务目标",
+		["zh-tw"] = "任務目標",
+	},
+	mloc_interaction_other = {
+		en = "Other interactions",
+		["zh-cn"] = "其他交互",
+		["zh-tw"] = "其他互動",
+	},
+	mloc_interaction_unknown_teammate = {
+		en = "Unknown teammate",
+		["zh-cn"] = "未知队友",
+		["zh-tw"] = "未知隊友",
+	},
+	mloc_interaction_unknown_object = {
+		en = "Unknown objective object",
+		["zh-cn"] = "未知任务物体",
+		["zh-tw"] = "未知任務物件",
+	},
 	mloc_total_tags = {
 		en = "Total tags",
 		["zh-cn"] = "总标记",
@@ -1202,6 +1232,11 @@ return {
 		en = "Interactee player",
 		["zh-cn"] = "交互物玩家",
 		["zh-tw"] = "交互物玩家",
+	},
+	interaction_category = {
+		en = "Interaction category",
+		["zh-cn"] = "交互类别",
+		["zh-tw"] = "互動類別",
 	},
 	interaction_type = {
 		en = "Interaction type",

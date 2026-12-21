@@ -106,6 +106,22 @@ local function matches_old_status_layout(report)
     return stock_values(report.values, previous_status_values, {states = "mloc_states"})
 end
 
+local previous_interaction_values = {
+    {field_name = "interaction_type", type = "count", label_key = "interactions", visible = true, format = "number"},
+}
+local interaction_labels = {"Interactions", "交互", "互動", "mloc_interactions"}
+
+local function matches_old_interaction_layout(report)
+    local columns, rows = report.columns, report.rows
+    if type(columns) ~= "table" or table.size(columns) ~= 1 or columns[1] ~= "interactor_player"
+        or type(rows) ~= "table" or table.size(rows) ~= 2
+        or rows[1] ~= "interaction_type" or rows[2] ~= "interactee_name" then return false end
+    for _, label in ipairs(interaction_labels) do
+        if stock_values(report.values, previous_interaction_values, {interactions = label}) then return true end
+    end
+    return false
+end
+
 local function matches_stock_filter(report, builtin, expected)
     local filters = report.filters
     return report.template_name == builtin.name and report.filter_function_string == nil
@@ -120,6 +136,7 @@ return function(saved, builtins, clone)
     local shots_blocked = builtins.player_shots_blocked_report
     local blocked = builtins.player_blocked_report
     local status = builtins.player_status_report
+    local interactions = builtins.player_interactions_report
     for _, report in pairs(saved) do
         if stock_buff_report.matches_legacy(report) then
             local uptime = stock_buff_report.uptime
@@ -189,6 +206,10 @@ return function(saved, builtins, clone)
         end
         if matches_stock_filter(report, status, "player ~ nil") and matches_old_status_layout(report) then
             report.values, report.filters = clone(status.values), clone(status.filters)
+            changed = true
+        end
+        if matches_stock_filter(report, interactions, interactions.filters[1]) and matches_old_interaction_layout(report) then
+            report.rows, report.values = clone(interactions.rows), clone(interactions.values)
             changed = true
         end
     end

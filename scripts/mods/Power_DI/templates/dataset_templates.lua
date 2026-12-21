@@ -164,6 +164,12 @@ local function player_status(data)
     end):next(function() data:complete_dataset() end)
 end
 
+local teammate_interactions = {revive = true, rescue = true, remove_net = true, pull_up = true}
+local objective_interactions = {
+    decoding = true, setup_decoding = true, scanning = true, servo_skull = true, servo_skull_activator = true,
+    setup_breach_charge = true, luggable_socket = true, door_control_panel = true, expedition_loot_converter = true,
+}
+
 local player_interactions = function(data)
     local PlayerProfiles = {}
     local UnitSpawnerManager = data.datasource_proxies.UnitSpawnerManager
@@ -181,29 +187,32 @@ local player_interactions = function(data)
         return data:iterate_dataset(
             function(k,v)
                 local interactor_profile_lookup = PlayerProfiles[v.interactor_unit_uuid]
-                local interaction_type = v.interaction_type and string.gsub(v.interaction_type,"_"," ")
+                local kind = v.interaction_type
+                local assistance = teammate_interactions[kind]
+                local objective = objective_interactions[kind]
+                v.interaction_category = assistance and "mloc_interaction_assistance"
+                    or objective and "mloc_interaction_objectives" or "mloc_interaction_other"
                 v.interactor_name = interactor_profile_lookup and interactor_profile_lookup.name
                 v.interactor_player = interactor_profile_lookup and interactor_profile_lookup.character_id
 
                 local interactee_unit_uuid = v.interactee_unit_uuid
                 local interactee_lookup = UnitSpawnerManager[interactee_unit_uuid]
-                if interactee_lookup then
-                    local interactee_player_profile_lookup = PlayerProfiles[interactee_unit_uuid]
-                    if interactee_player_profile_lookup then
-                        v.interactee_name = interactee_player_profile_lookup.name
-                        v.interactee_player = interactee_player_profile_lookup.character_id
-                    else
-                        local unit_name = interactee_lookup.unit_name
-                        v.interactee_name = unit_name and string.gsub(unit_name,"_"," ")
-                    end
-                else
-                    v.interactee_name = interaction_type or "Level unit"
+                local target_profile = PlayerProfiles[interactee_unit_uuid]
+                local unit_name = interactee_lookup and interactee_lookup.unit_name
+                v.interaction_type = kind and kind:gsub("_", " ")
+                if target_profile then
+                    v.interactee_player = target_profile.character_id
+                    v.interactee_name = target_profile.name
                 end
-                v.interaction_type = interaction_type
+                if not v.interactee_name or v.interactee_name == "" then
+                    v.interactee_name = assistance and "mloc_interaction_unknown_teammate"
+                        or unit_name and unit_name:gsub("_", " ")
+                        or objective and "mloc_interaction_unknown_object"
+                        or v.interaction_type or "Level unit"
+                end
 
                 v.interactor_unit_uuid = nil
                 v.interactor_unit_position = nil
-                v.interactor_unit_uuid = nil
                 v.interactee_unit_position = nil
             end
         )
@@ -745,6 +754,7 @@ dataset_templates = {
             interactee_name = "string",
             interactor_player = "player",
             interactee_player = "player",
+            interaction_category = "string",
             interaction_type = "string",
             event = "string",
             result = "string",

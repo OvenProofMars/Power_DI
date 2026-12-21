@@ -1292,6 +1292,34 @@ do
     generate_report(archive, template, true)
 end
 
+do
+    local archive = session('interaction-completions')
+    archive.datasources.PlayerProfiles = {sam = {name = 'Sam', character_id = 'sam'}, alex = {name = 'Alex', character_id = 'alex'}}
+    archive.datasources.UnitSpawnerManager = {panel = {unit_name = 'control_panel'}}
+    local function event(kind, target, result, phase, actor)
+        return {interaction_type = kind, interactee_unit_uuid = target, interactor_unit_uuid = actor or 'sam',
+            result = result or 'success', event = phase or 'interaction_stopped'}
+    end
+    archive.datasources.InteracteeSystem = {
+        event('revive', 'alex'), event('remove_net', 'alex'), event('rescue', 'missing'),
+        event('decoding', 'panel'), event('setup_breach_charge', 'missing'),
+        event('health_station', 'station'), event('revive', 'alex', 'failure'),
+        event('revive', 'alex', nil, 'interaction_started'), event('default', 'panel'),
+        event('revive', 'alex', nil, nil, 'missing'),
+    }
+    local template = stock_report('mloc_player_interactions_report', 'interactions-by-category')
+    local pivot = generate_report(archive, template, false)
+    local assistance = pivot.child_rows.mloc_interaction_assistance.child_rows
+    local objectives = pivot.child_rows.mloc_interaction_objectives.child_rows
+    assert(not pivot.child_columns.alex and pivot.child_columns.sam.values[1] == '6')
+    assert(assistance.revive.child_rows.Alex.child_columns.sam.values[1] == '1')
+    assert(assistance['remove net'].child_rows.Alex.child_columns.sam.values[1] == '1')
+    assert(assistance.rescue.child_rows.mloc_interaction_unknown_teammate.child_columns.sam.values[1] == '1')
+    assert(objectives.decoding.child_rows['control panel'].child_columns.sam.values[1] == '1')
+    assert(objectives['setup breach charge'].child_rows.mloc_interaction_unknown_object.child_columns.sam.values[1] == '1')
+    assert(pivot.child_rows.mloc_interaction_other.child_rows['health station'].child_columns.sam.values[1] == '1')
+end
+
 local damage_report = stock_report('mloc_attack_report', 'damage-category-revisions')
 local function damage_archive(session_id, hits)
     local archive = {info = {session_id = session_id}, datasources = {
@@ -1786,6 +1814,17 @@ do
     end
     saved.status_custom = utilities.safe_clone(saved.status_1)
     saved.status_custom.values[1].label = 'My entry count'
+    local interactions = reports.get_report_template('mloc_player_interactions_report')
+    local interaction_labels = {'Interactions', '交互', '互動', 'mloc_interactions'}
+    for i, label in ipairs(interaction_labels) do
+        local entry = utilities.safe_clone(interactions)
+        entry.template_name, entry.id, entry.name = entry.name, 'interactions_' .. i, label
+        entry.rows = {'interaction_type', 'interactee_name'}
+        entry.values[1].label = label
+        saved[entry.id] = entry
+    end
+    saved.interactions_custom = utilities.safe_clone(saved.interactions_1)
+    saved.interactions_custom.filters[2] = 'true'
     reports.register_report({name = builtin.name, filters = {'false'}})
     assert(reports.get_user_reports() == saved and saves == 1)
     reports.register_report(builtin)
@@ -1842,6 +1881,14 @@ do
     end
     assert(saved.status_custom.values[1].label == 'My entry count' and #saved.status_custom.values == 1
         and saved.status_custom.filters[1] == 'player ~ nil')
+    for i, label in ipairs(interaction_labels) do
+        local entry = saved['interactions_' .. i]
+        assert(entry.id == 'interactions_' .. i and entry.name == label
+            and table.concat(entry.rows, ',') == table.concat(interactions.rows, ',')
+            and entry.values[1].label == 'mloc_successful_interactions')
+    end
+    assert(saved.interactions_custom.rows[1] == 'interaction_type'
+        and saved.interactions_custom.values[1].label == 'Interactions')
     local uptime_template = reports.get_report_template('mloc_player_buffs_report')
     for _, key in ipairs({'previous_uptime', 'categorized_uptime'}) do
         assert(saved[key].id == key and saved[key].name == 'Previously saved'

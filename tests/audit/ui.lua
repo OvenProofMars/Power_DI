@@ -425,6 +425,9 @@ do
     local status = pdi.report_manager.get_report_template('mloc_player_status_report')
     status.id, status.template_name, status.name = 'status-time', status.name, 'Player Status'
     pdi.report_manager.get_user_reports()[status.id] = status
+    local interactions = pdi.report_manager.get_report_template('mloc_player_interactions_report')
+    interactions.id, interactions.template_name, interactions.name = 'interaction-categories', interactions.name, 'Interactions'
+    pdi.report_manager.get_user_reports()[interactions.id] = interactions
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -439,6 +442,13 @@ do
     measured.datasources.PlayerBlockedAttacks = {
         {player_unit_uuid = 'unit', attack_type = 'ranged', block_broken = false},
         {player_unit_uuid = 'unit', attack_type = 'melee', block_broken = true},
+    }
+    measured.datasources.PlayerProfiles.teammate = {character_id = 'alex', name = 'Alex'}
+    measured.datasources.InteracteeSystem = {
+        {interaction_type = 'revive', interactor_unit_uuid = 'unit', interactee_unit_uuid = 'teammate',
+            event = 'interaction_stopped', result = 'success'},
+        {interaction_type = 'decoding', interactor_unit_uuid = 'unit',
+            event = 'interaction_stopped', result = 'success'},
     }
     measured.datasources.PlayerUnitStatus = {
         {player_unit_uuid = 'unit', state_name = 'walking', time = 2},
@@ -590,6 +600,18 @@ do
     finish(assert(disk.active.power_di))
     report_view:update(0, 0)
     pump()
+
+    engine.click(interactions.id)
+    report_view:update(0, 0)
+    pump()
+    assert(visible_labels() == 'Successful interactions,Teammate assistance,Mission objectives')
+    rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(cell(values[1], 1) == '2')
+    engine.click(rows[2])
+    engine.draw(report_view)
+    engine.click(rows[3])
+    assert(visible_labels() == 'Successful interactions,Teammate assistance,revive,Alex,Mission objectives')
+    assert(cell(values[4], 1) == '1')
 
     pdi.lookup_manager = original_lookups
     engine.click(stock.id)

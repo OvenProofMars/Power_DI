@@ -125,12 +125,12 @@ report_templates = {
         dataset_name = "mloc_dataset_player_interactions",
         report_type = "pivot_table",
         columns = {"interactor_player"},
-        rows = {"interaction_type", "interactee_name"},
+        rows = {"interaction_category", "interaction_type", "interactee_name"},
         values = {
             {
                 field_name = "interaction_type",
                 type = "count",
-                label = mod:localize("mloc_interactions"),
+                label = "mloc_successful_interactions",
                 visible = true,
                 format = "number"
             },
