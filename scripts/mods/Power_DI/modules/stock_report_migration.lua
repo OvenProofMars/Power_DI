@@ -4,11 +4,11 @@ local stock_buff_report = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules
 -- Legacy predicates and measures are saved as display strings, not localization keys.
 local labels = {
     {player = "Player", charge = "Charge used", damage = "Damage", received = "Damage received",
-        kills = "Kills", crit = "Crit percent", weakspot = "Weakspot percent"},
+        kills = "Kills", crit = "Crit percent", weakspot = "Weakspot percent", blocks = "Blocked attacks"},
     {player = "玩家", charge = "消耗使用次数", damage = "伤害", received = "受到伤害",
-        kills = "击杀", crit = "暴击百分比", weakspot = "弱点百分比"},
+        kills = "击杀", crit = "暴击百分比", weakspot = "弱点百分比", blocks = "格挡攻击"},
     {player = "玩家", charge = "使用技能次數", damage = "傷害", received = "受到的傷害",
-        kills = "擊殺", crit = "暴擊百分比", weakspot = "弱點百分比"},
+        kills = "擊殺", crit = "暴擊百分比", weakspot = "弱點百分比", blocks = "格擋攻擊"},
 }
 
 local attack_values = {
@@ -75,6 +75,22 @@ local function matches_old_defense_layout(report)
     return (old or state) and stock_values(report.values, previous_defense_values)
 end
 
+local previous_block_values = {
+    {field_name = "player", type = "count", label_key = "blocks", visible = true, format = "number"},
+}
+
+local function matches_old_block_layout(report, builtin)
+    local columns, rows = report.columns, report.rows
+    if type(columns) ~= "table" or table.size(columns) ~= 1 or columns[1] ~= "player"
+        or type(rows) ~= "table" or table.size(rows) ~= 3
+        or rows[1] ~= "enemy_type" or rows[2] ~= "enemy_class" or rows[3] ~= "enemy_name" then return false end
+    if stock_values(report.values, builtin.values) then return true end
+    for _, dictionary in ipairs(labels) do
+        if stock_values(report.values, previous_block_values, dictionary) then return true end
+    end
+    return false
+end
+
 local function matches_stock_filter(report, builtin, expected)
     local filters = report.filters
     return report.template_name == builtin.name and report.filter_function_string == nil
@@ -87,6 +103,7 @@ return function(saved, builtins, clone)
     local attack = builtins.player_attack_report
     local defense = builtins.player_defense_report
     local shots_blocked = builtins.player_shots_blocked_report
+    local blocked = builtins.player_blocked_report
     for _, report in pairs(saved) do
         if stock_buff_report.matches_legacy(report) then
             local uptime = stock_buff_report.uptime
@@ -148,6 +165,10 @@ return function(saved, builtins, clone)
         end
         if matches_stock_filter(report, defense, defense.filters[1]) and matches_old_defense_layout(report) then
             report.rows, report.values = clone(defense.rows), clone(defense.values)
+            changed = true
+        end
+        if matches_stock_filter(report, blocked, blocked.filters[1]) and matches_old_block_layout(report, blocked) then
+            report.rows, report.values = clone(blocked.rows), clone(blocked.values)
             changed = true
         end
     end

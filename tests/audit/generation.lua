@@ -1162,6 +1162,7 @@ assert(enriched.datasets[tag_template.dataset_name][1].target_name == 'frontier 
 local initial_blocks = generate_report(enriched, block_template, false)
 assert(initial_blocks.child_columns.id.values[1] == '1')
 assert(enriched.datasets[block_template.dataset_name][1].enemy_name == 'frontier_bile_spitter')
+assert(initial_blocks.child_rows.unknown.child_columns.id.values[1] == '1')
 for _, template in ipairs(stock_templates) do generate_report(enriched, template, true) end
 generate_report(s, report, true)
 
@@ -1213,11 +1214,36 @@ end
 local tags = generate_report(enriched, tag_template, false)
 assert(tags.child_columns.id.values[1] == '1')
 assert(spitter_values(tags.child_rows.enemy)[1] == '1')
-assert(spitter_values(generate_report(enriched, block_template, false))[1] == '1')
+assert(spitter_values(generate_report(enriched, block_template, false).child_rows.unknown.child_rows['~missing'])[1] == '1')
 generate_report(s, report, true)
 
 start_lookups(utilities.safe_clone(updated_breeds))
 for _, template in ipairs(stock_templates) do generate_report(enriched, template, true) end
+
+do
+    local archive = session('block-outcomes')
+    archive.datasources.PlayerProfiles = enriched.datasources.PlayerProfiles
+    archive.datasources.UnitSpawnerManager = enriched.datasources.UnitSpawnerManager
+    archive.datasources.PlayerBlockedAttacks = {
+        {player_unit_uuid = 'p', attacking_unit_uuid = 'e', attack_type = 'ranged', block_broken = false},
+        {player_unit_uuid = 'p', attacking_unit_uuid = 'e', attack_type = 'melee', block_broken = true},
+        {player_unit_uuid = 'p', attacking_unit_uuid = 'e', attack_type = 'melee'},
+        {player_unit_uuid = 'unresolved', attacking_unit_uuid = 'e', attack_type = 'melee', block_broken = false},
+    }
+    sources.add_datasources(archive)
+    local grouped = generate_report(archive, block_template, false)
+    local outcomes = grouped.child_rows
+    assert(grouped.child_columns.id.values[1] == '3')
+    assert(outcomes.held.child_rows.ranged.child_columns.id.values[1] == '1')
+    assert(outcomes.broken.child_rows.melee.child_columns.id.values[1] == '1')
+    assert(outcomes.unknown.child_rows.melee.child_columns.id.values[1] == '1')
+    assert(not outcomes.broken.child_rows.ranged)
+    -- The attack was melee even though the enemy is classified as a ranged specialist.
+    assert(spitter_values(outcomes.broken.child_rows.melee)[1] == '1')
+    local held_only = utilities.safe_clone(block_template)
+    held_only.id, held_only.filters[2] = 'held-only', 'arg1.block_outcome = "held"'
+    assert(generate_report(archive, held_only, false).child_columns.id.values[1] == '1')
+end
 
 local damage_report = stock_report('mloc_attack_report', 'damage-category-revisions')
 local function damage_archive(session_id, hits)
@@ -1693,6 +1719,15 @@ do
     saved.shots_override.filter_function_string = 'return false'
     saved.shots_custom = utilities.safe_clone(saved.shots)
     saved.shots_custom.filters[2] = 'true'
+    for i, label in ipairs({'Blocked attacks', '格挡攻击', '格擋攻擊', 'mloc_blocked_attacks'}) do
+        local entry = utilities.safe_clone(block_template)
+        entry.template_name, entry.id, entry.name = entry.name, 'block_' .. i, label
+        entry.rows = {'enemy_type', 'enemy_class', 'enemy_name'}
+        entry.values[1].label = label
+        saved[entry.id] = entry
+    end
+    saved.block_custom = utilities.safe_clone(saved.block_1)
+    saved.block_custom.filters[2] = 'true'
     reports.register_report({name = builtin.name, filters = {'false'}})
     assert(reports.get_user_reports() == saved and saves == 1)
     reports.register_report(builtin)
@@ -1734,6 +1769,13 @@ do
     for _, key in ipairs({'en', 'cn', 'tw'}) do
         assert(saved[key].filters[1] == ability_template.filters[1] and saved[key].stock_filter_migration == 1)
     end
+    for i, label in ipairs({'Blocked attacks', '格挡攻击', '格擋攻擊', 'mloc_blocked_attacks'}) do
+        local entry = saved['block_' .. i]
+        assert(entry.id == 'block_' .. i and entry.name == label
+            and table.concat(entry.rows, ',') == table.concat(block_template.rows, ',')
+            and entry.values[1].label == 'mloc_blocked_attacks')
+    end
+    assert(saved.block_custom.rows[1] == 'enemy_type' and saved.block_custom.filters[2] == 'true')
     local uptime_template = reports.get_report_template('mloc_player_buffs_report')
     for _, key in ipairs({'previous_uptime', 'categorized_uptime'}) do
         assert(saved[key].id == key and saved[key].name == 'Previously saved'

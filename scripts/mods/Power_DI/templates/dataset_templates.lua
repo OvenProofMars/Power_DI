@@ -330,6 +330,14 @@ local blocked_attacks = function(data)
                 v.player_name = player_profile_lookup and player_profile_lookup.name
                 v.player = player_profile_lookup and player_profile_lookup.character_id
 
+                if v.block_broken == true then
+                    v.block_outcome = "broken"
+                elseif v.block_broken == false then
+                    v.block_outcome = "held"
+                else
+                    v.block_outcome = "unknown"
+                end
+
                 local enemy_lookup = UnitSpawnerManager[v.attacking_unit_uuid]
                 if enemy_lookup then
                     local enemy_name = enemy_lookup.unit_name
@@ -788,6 +796,8 @@ dataset_templates = {
         legend = {
             player_name = "string",
             player = "player",
+            block_outcome = "string",
+            attack_type = "string",
             enemy_name = "string",
             enemy_attack_type = "string",
             enemy_faction = "string",

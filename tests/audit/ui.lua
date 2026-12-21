@@ -419,6 +419,9 @@ do
     dual.values[2] = {field_name = 'health_damage', type = 'sum', label = 'mloc_confirmed_hp_loss',
         visible = true, format = 'number'}
     pdi.report_manager.get_user_reports()[dual.id] = dual
+    local blocks = pdi.report_manager.get_report_template('mloc_player_blocked_report')
+    blocks.id, blocks.template_name, blocks.name = 'block-outcomes', blocks.name, 'Blocked attacks'
+    pdi.report_manager.get_user_reports()[blocks.id] = blocks
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -430,6 +433,10 @@ do
     local measured, legacy = session('buff-measured'), session('buff-legacy')
     measured.datasources.AttackReportManager = {{attacked_unit_uuid = 'unit', damage = 17,
         defender_state = 'knocked_down', defender_state_source = 'observed'}}
+    measured.datasources.PlayerBlockedAttacks = {
+        {player_unit_uuid = 'unit', attack_type = 'ranged', block_broken = false},
+        {player_unit_uuid = 'unit', attack_type = 'melee', block_broken = true},
+    }
     measured.datasources.PlayerBuffUptime = {
         {kind = 'capture_start'},
         {kind = 'block', player = 'same-profile-id', player_name = 'Captured instead of profile', observed_seconds = 100,
@@ -540,6 +547,16 @@ do
     local disabled = dictionary.mloc_disabled_player_state.en
     assert(visible_labels() == table.concat({'Reported damage', disabled, 'Confirmed HP loss', disabled}, ','))
     mod.settings.auto_expand_report = nil
+
+    engine.click(blocks.id)
+    report_view:update(0, 0)
+    pump()
+    assert(visible_labels() == 'Blocked attacks,Blocks held,Guard breaks')
+    rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(cell(values[1], 1) == '2' and cell(values[2], 1) == '1')
+    engine.click(rows[2])
+    assert(visible_labels() == 'Blocked attacks,Blocks held,Ranged,Guard breaks')
+    assert(cell(values[3], 1) == '1')
 
     pdi.lookup_manager = original_lookups
     engine.click(stock.id)

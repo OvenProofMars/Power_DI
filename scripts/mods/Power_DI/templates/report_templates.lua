@@ -186,12 +186,12 @@ report_templates = {
         dataset_name = "mloc_dataset_blocked_attacks",
         report_type = "pivot_table",
         columns = {"player"},
-        rows = {"enemy_type", "enemy_class", "enemy_name"},
+        rows = {"block_outcome", "attack_type", "enemy_type", "enemy_class", "enemy_name"},
         values = {
             {
                 field_name = "player",
                 type = "count",
-                label = mod:localize("mloc_blocked_attacks"),
+                label = "mloc_blocked_attacks",
                 visible = true,
                 format = "number"
             },

@@ -867,6 +867,31 @@ return {
 		["zh-cn"] = "格挡攻击",
 		["zh-tw"] = "格擋攻擊",
 	},
+	mloc_block_outcome_held = {
+		en = "Blocks held",
+		["zh-cn"] = "格挡成功",
+		["zh-tw"] = "格擋成功",
+	},
+	mloc_block_outcome_broken = {
+		en = "Guard breaks",
+		["zh-cn"] = "格挡被破",
+		["zh-tw"] = "格擋被破",
+	},
+	mloc_block_outcome_unknown = {
+		en = "Unknown outcome",
+		["zh-cn"] = "未知结果",
+		["zh-tw"] = "未知結果",
+	},
+	mloc_block_attack_melee = {
+		en = "Melee",
+		["zh-cn"] = "近战",
+		["zh-tw"] = "近戰",
+	},
+	mloc_block_attack_ranged = {
+		en = "Ranged",
+		["zh-cn"] = "远程",
+		["zh-tw"] = "遠程",
+	},
 	mloc_slot_changes = {
 		en = "Slot changes",
 		["zh-cn"] = "装备栏切换",
@@ -1213,6 +1238,11 @@ return {
 		en = "Enemy name",
 		["zh-cn"] = "敌人名称",
 		["zh-tw"] = "敵人名稱",
+	},
+	block_outcome = {
+		en = "Block outcome",
+		["zh-cn"] = "格挡结果",
+		["zh-tw"] = "格擋結果",
 	},
 	enemy_attack_type = {
 		en = "Enemy attack type",

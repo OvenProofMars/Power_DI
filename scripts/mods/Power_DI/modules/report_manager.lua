@@ -221,6 +221,7 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
     local output_data = report_output.data
     local combat = template.dataset_name == "mloc_dataset_attack_reports"
     local uptime = template.dataset_name == stock_buff_report.uptime.dataset_name
+    local blocks = template.dataset_name == "mloc_dataset_blocked_attacks"
     local stock_uptime = uptime and stock_buff_report.matches_uptime(template)
     local first_stack = stock_uptime and group_key(1)
     local function group(item, field)
@@ -232,6 +233,12 @@ local function generate_pivot_table_report_coroutine(template, dataset, current)
         local entry = describe_group(key)
         if uptime and field == "buff_activity_type" and key ~= missing_group then
             entry.name = mod:localize("mloc_buff_activity_" .. key)
+        elseif blocks and key ~= missing_group then
+            if field == "block_outcome" then
+                entry.name = mod:localize("mloc_block_outcome_" .. key)
+            elseif field == "attack_type" and (key == "melee" or key == "ranged") then
+                entry.name = mod:localize("mloc_block_attack_" .. key)
+            end
         elseif combat and key ~= missing_group then
             if field == "defender_state_source" then
                 entry.name = mod:localize("mloc_defender_state_" .. entry.name)
