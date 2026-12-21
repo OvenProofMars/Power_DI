@@ -181,6 +181,26 @@ return {
 		["zh-cn"] = "强制 Power DI 跳过缓存，从零开始生成报告",
 		["zh-tw"] = "強制 Power DI 跳過快取，從頭開始生成報告",
 	},
+	auto_expand_report_title = {
+		en = "Auto expand first report level",
+		["zh-cn"] = "自动展开报告的第一层",
+		["zh-tw"] = "自動展開報表的第一層",
+	},
+	auto_expand_report_tooltip = {
+		en = "Expand the first level under each visible value when a report loads.",
+		["zh-cn"] = "加载报告时，展开每个可见数值下的第一层。",
+		["zh-tw"] = "載入報表時，展開每個可見數值下的第一層。",
+	},
+	auto_expand_report_single = {
+		en = "Single-value reports",
+		["zh-cn"] = "单数值报告",
+		["zh-tw"] = "單數值報表",
+	},
+	auto_expand_report_all = {
+		en = "All reports",
+		["zh-cn"] = "所有报告",
+		["zh-tw"] = "所有報表",
+	},
 	open_ui_on_end_screen_title = {
 		en = "Open Power DI on end screen",
 		["zh-cn"] = "在结算界面打开 Power DI",

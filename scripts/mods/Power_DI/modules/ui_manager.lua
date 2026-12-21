@@ -5757,7 +5757,7 @@ ui_manager.setup_pivot_table = function(session)
         local row_widgets = row_grid_settings.widgets
         local value_widgets = value_grid_settings.widgets
         local row_widget = row_widgets[index]
-        local value_widget = row_widgets[index]
+        local value_widget = value_widgets[index]
 
         local is_expanded = not row_widget.is_expanded
         row_widget.is_expanded = is_expanded
@@ -5789,9 +5789,13 @@ ui_manager.setup_pivot_table = function(session)
             end
         end
         
-        local row_grid = row_grid_settings.grid
-        local value_grid = value_grid_settings.grid
+        return true
+    end
 
+    local function refresh_pivot_rows()
+        local grids = scenegraphs_data.pivot_table.grids
+        local row_grid = grids.pt_rows.grid
+        local value_grid = grids.pt_values.grid
         local grid_pivot = scenegraph.rows_pivot
 
         local previous_pivot_y = math.abs(grid_pivot.position[2])
@@ -5800,9 +5804,14 @@ ui_manager.setup_pivot_table = function(session)
         local total_grid_height= row_grid._total_grid_length
         local visible_grid_height = scenegraph.rows_inner.size[2]
         
-        local new_scrollbar_progress = math.clamp01(previous_pivot_y/(total_grid_height-visible_grid_height))
-        row_grid:set_scrollbar_progress(new_scrollbar_progress)  
+        local scrollable_height = total_grid_height - visible_grid_height
+        local new_scrollbar_progress = scrollable_height > 0 and math.clamp01(previous_pivot_y / scrollable_height) or 0
+        row_grid:set_scrollbar_progress(new_scrollbar_progress)
         value_grid:force_update_list_size()
+    end
+
+    local function on_toggle_row(index)
+        if toggle_row(index) then refresh_pivot_rows() end
     end
 
     local normal_green = Color.terminal_text_body(200, true)
@@ -5892,7 +5901,7 @@ ui_manager.setup_pivot_table = function(session)
             local item_template = get_rows_item_template()
             local row_name = utilities_localize(value.name)
           
-            local toggle_row_callback = callback(toggle_row, current_index)
+            local toggle_row_callback = callback(on_toggle_row, current_index)
 
             item_template.passes[1].change_function = callback(on_clicked_callback_hotspot_change_function, toggle_row_callback)
 
@@ -6023,7 +6032,14 @@ ui_manager.setup_pivot_table = function(session)
 
     renderers.offscreen_renderer_3.scenegraphs[scenegraph] = widgets
 
-    local grid = generate_grid("pt_values", scenegraph_name, widgets, widgets_by_name, "values_grid", "down", nil, "rows_values_vertical_scrollbar", "values_pivot", "report_inner")
+    generate_grid("pt_values", scenegraph_name, widgets, widgets_by_name, "values_grid", "down", nil, "rows_values_vertical_scrollbar", "values_pivot", "report_inner")
+    local auto_expand = mod:get("auto_expand_report") or "single"
+    local headings = index_to_children_index[0]
+    if auto_expand == "all" or (auto_expand == "single" and #headings == 1) then
+        local changed
+        for _, index in ipairs(headings) do changed = toggle_row(index) or changed end
+        if changed then refresh_pivot_rows() end
+    end
 end
 --Function that sets up the edit report settings component
 ui_manager.setup_edit_report_settings = function()

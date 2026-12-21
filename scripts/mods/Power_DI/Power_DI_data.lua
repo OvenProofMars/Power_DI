@@ -57,6 +57,18 @@ local mod_settings_data = {
                 default_value = true,
             },
             {
+                setting_id = "auto_expand_report",
+                title = "auto_expand_report_title",
+                tooltip = "auto_expand_report_tooltip",
+                type = "dropdown",
+                options = {
+                    {text = "mloc_disabled", value = "disabled"},
+                    {text = "auto_expand_report_single", value = "single"},
+                    {text = "auto_expand_report_all", value = "all"},
+                },
+                default_value = "single",
+            },
+            {
                 setting_id = "auto_save",
                 title = "auto_save_title",
                 tooltip = "auto_save_tooltip",

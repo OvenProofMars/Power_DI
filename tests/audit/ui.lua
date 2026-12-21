@@ -414,6 +414,11 @@ do
     local defense = pdi.report_manager.get_report_template('mloc_defense_report')
     defense.id, defense.template_name, defense.name = 'state-defense', defense.name, 'Defense'
     pdi.report_manager.get_user_reports()[defense.id] = defense
+    local dual = utilities.safe_clone(defense)
+    dual.id, dual.name = 'dual-defense', 'Defense with two values'
+    dual.values[2] = {field_name = 'health_damage', type = 'sum', label = 'mloc_confirmed_hp_loss',
+        visible = true, format = 'number'}
+    pdi.report_manager.get_user_reports()[dual.id] = dual
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -461,6 +466,9 @@ do
     assert(drawn['pivot_column_zz-capture'].content.column_title.text == 'Captured only')
     local rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
     assert(label(rows[1]) == 'Buff uptime (% of observed gameplay)' and not cell(values[1], 1))
+    assert(engine.drawn[rows[2]] and engine.drawn[values[2]])
+    engine.click(rows[1])
+    engine.draw(report_view)
     assert(not engine.drawn[rows[2]] and not engine.drawn[values[2]])
     engine.click(rows[1])
     engine.draw(report_view)
@@ -500,12 +508,39 @@ do
     assert(engine.draw(report_view).columns_frame and row_order() == 'defender_state_category,defender_state,attacker_type,attacker_class')
     rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
     assert(label(rows[1]) == 'Reported damage' and cell(values[1], 1) == '17')
-    engine.click(rows[1])
-    engine.draw(report_view)
     assert(engine.drawn[rows[2]] and label(rows[2]) == dictionary.mloc_disabled_player_state.en)
     engine.click(rows[2])
     engine.draw(report_view)
     assert(engine.drawn[rows[3]] and engine.drawn[values[3]] and label(rows[3]) == 'Downed' and cell(values[3], 1) == '17')
+    engine.click(dual.id)
+    report_view:update(0, 0)
+    pump()
+    local function visible_labels()
+        engine.draw(report_view)
+        local labels = {}
+        for _, widget in ipairs(engine.grid('rows_grid')._widgets) do
+            if engine.drawn[widget] then labels[#labels + 1] = label(widget) end
+        end
+        return table.concat(labels, ',')
+    end
+    assert(visible_labels() == 'Reported damage,Confirmed HP loss')
+
+    mod.settings.auto_expand_report = 'disabled'
+    engine.click(defense.id)
+    report_view:update(0, 0)
+    pump()
+    assert(visible_labels() == 'Reported damage')
+
+    mod.settings.auto_expand_report = 'all'
+    report_view:update(0, 0)
+    assert(visible_labels() == 'Reported damage', 'setting changes apply on the next load')
+    engine.click(dual.id)
+    report_view:update(0, 0)
+    pump()
+    local disabled = dictionary.mloc_disabled_player_state.en
+    assert(visible_labels() == table.concat({'Reported damage', disabled, 'Confirmed HP loss', disabled}, ','))
+    mod.settings.auto_expand_report = nil
+
     pdi.lookup_manager = original_lookups
     engine.click(stock.id)
     report_view:update(0, 0)
