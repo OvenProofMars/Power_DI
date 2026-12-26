@@ -12,6 +12,7 @@ datasource_manager.checkpoint_deletion = {}
 local checkpoint_changes = setmetatable({}, {__mode = "k"})
 local installed_hooks = {}
 local capture_failures = {}
+local native_ability_observer
 
 --Function to get active datasource table--
 local function get_session_datasource(datasource_name)
@@ -44,6 +45,7 @@ datasource_manager.init = function(input_table)
     local return_value = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\templates\datasource_templates]])
     local new_authority_capture = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\authority_capture]])
     return_value.bind_utilities(PDI.utilities)
+    native_ability_observer = return_value.observe_native_ability_use
     local datasource_templates = return_value.datasource_templates
     local data_locations = return_value.data_locations
     datasource_manager.authority_capture = new_authority_capture(PDI.utilities, return_value.record_interaction, function()
@@ -128,6 +130,51 @@ end
 
 --Function to activate all the datasource hooks--
 datasource_manager.activate_hooks = function()
+
+    local class = CLASS.PlayerUnitAbilityExtension
+    local installed = installed_hooks[class] or {}
+    installed_hooks[class] = installed
+    if not installed.consume_ability_usage_cost then
+        local function capture_results(self, ability_type, ...)
+            local ok, err = pcall(native_ability_observer, self, ability_type, select(2, ...))
+            if not ok and not capture_failures.native_ability_use then
+                capture_failures.native_ability_use = true
+                mod:error("Capture failed in consume_ability_usage_cost: %s", tostring(err))
+            end
+            return ...
+        end
+        mod:hook(class, "consume_ability_usage_cost", function(func, self, ability_type, ...)
+            return capture_results(self, ability_type, func(self, ability_type, ...))
+        end)
+        installed.consume_ability_usage_cost = true
+    end
+
+    local shield_class = CLASS.ActionActivateForceShield
+    local shield_installed = installed_hooks[shield_class] or {}
+    installed_hooks[shield_class] = shield_installed
+    if not shield_installed._consume_ability_usage_cost then
+        local function bypasses_usage_callback(self)
+            local extension = self._ability_extension
+            return extension._is_local_unit and not extension._unit_data_extension.is_resimulating
+                and self._capacitance_cost_when_empty
+                and extension:remaining_ability_charges(self._ability_type) <= 0
+        end
+        local function finish_shield(bypassed, self, ...)
+            if bypassed then
+                local ok, err = pcall(native_ability_observer, self._ability_extension, self._ability_type, nil, "native_weapon_action")
+                if not ok and not capture_failures.native_shield_use then
+                    capture_failures.native_shield_use = true
+                    mod:error("Capture failed in force shield use: %s", tostring(err))
+                end
+            end
+            return ...
+        end
+        mod:hook(shield_class, "_consume_ability_usage_cost", function(func, self, ...)
+            local ok, bypassed = pcall(bypasses_usage_callback, self)
+            return finish_shield(ok and bypassed, self, func(self, ...))
+        end)
+        shield_installed._consume_ability_usage_cost = true
+    end
 
     local registered_datasource_hooks = datasource_manager.registered_datasource_hooks
 

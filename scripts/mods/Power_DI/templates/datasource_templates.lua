@@ -2,6 +2,7 @@ local mod = get_mod("Power_DI")
 local utilities, get_unit_uuid, get_position, get_gameplay_time, vector_to_string
 local observe_attack_report
 local Block = require("scripts/utilities/attack/block")
+local skull_states = require("scripts/settings/companion/companion_servo_skull_settings").STATES
 local datasource_templates = {}
 local data_locations = {}
 
@@ -10,6 +11,11 @@ mod.cache.active_interactions = {}
 mod.cache.active_player_states = {}
 mod.cache.player_ability_num_charges = {}
 mod.cache.player_psyker_grenade_abilities = {}
+mod.cache.husk_ability_actions = {}
+mod.cache.local_ability_coverage = {}
+mod.cache.ability_deployment_units = {}
+mod.cache.ability_skull_states = {}
+mod.cache.ability_skull_effects = {}
 mod.cache.buffs = {}
 
 local ability_types = {"combat_ability", "grenade_ability"}
@@ -1089,6 +1095,537 @@ local PlayerAbilityExtensionUpdate = function(self, unit, dt, t)
     end
 end
 
+-- Only phases whose native action commits the ability. Aiming and equipping
+-- an ability slot are observations, not casts.
+local husk_weapon_casts = {
+    dauntless_prayer = {dual_slot = true, action_pray = true},
+    dauntless_whip = {dual_slot = true, action_whip_left = true, action_whip_right = true},
+    zealot_relic = {slot = "slot_combat_ability", type = "combat_ability", action_zealot_channel = true},
+    psyker_force_field = {slot = "slot_combat_ability", type = "combat_ability", event_kind = "deployment_attempt",
+        confirmation_source = "husk_deployable_spawn", action_place_force_field = true, action_instant_place_force_field = true},
+    psyker_force_field_dome = {slot = "slot_combat_ability", type = "combat_ability", event_kind = "deployment_attempt",
+        confirmation_source = "husk_deployable_spawn", action_place_force_field = true, action_instant_place_force_field = true},
+    broker_stimm_field = {slot = "slot_combat_ability", type = "combat_ability", event_kind = "deployment_attempt",
+        confirmation_source = "husk_deployable_spawn", action_release = true},
+    dauntless_banner = {dual_slot = true, event_kind = "deployment_attempt",
+        confirmation_source = "husk_predicted_consumption", action_place = true},
+    dauntless_area_buff_drone = {dual_slot = true, event_kind = "deployment_attempt",
+        confirmation_source = "husk_predicted_consumption", action_place = true},
+    adamant_area_buff_drone = {slot = "slot_combat_ability", type = "combat_ability", event_kind = "deployment_attempt",
+        confirmation_source = "husk_projectile_launch", action_release_drone = true, action_instant_release_drone = true},
+    cryptic_transonic_claw = {slot = "slot_combat_ability", type = "combat_ability",
+        action_lunge_aim_transition_from_instant = true, action_lunge_aim_transition_from_charge = true},
+    psyker_smite = {slot = "slot_grenade_ability", type = "grenade_ability", action_use_power = true},
+    psyker_chain_lightning = {slot = "slot_grenade_ability", type = "grenade_ability",
+        action_spread = true, action_spread_charged = true},
+    psyker_throwing_knives = {slot = "slot_grenade_ability", type = "grenade_ability", event_kind = "release",
+        action_rapid_right = true, action_rapid_left = true, action_rapid_zoomed = true},
+    missile_launcher = {slot = "slot_grenade_ability", type = "grenade_ability", event_kind = "release", action_shoot_hip = true},
+    dauntless_syringe = {dual_slot = true, event_kind = "injection_attempt",
+        confirmation_source = "husk_syringe_assist", action_use_syringe = true},
+}
+
+local husk_weapon_aliases = {
+    cryptic_chordclaw = "cryptic_transonic_claw",
+    psyker_force_field_improved = "psyker_force_field",
+    broker_ability_stimm_field = "broker_stimm_field",
+    broker_missile_launcher = "missile_launcher",
+    dauntless_buff_drone = "dauntless_area_buff_drone",
+    veteran_frag_grenade = "frag_grenade", veteran_smoke_grenade = "smoke_grenade", veteran_krak_grenade = "krak_grenade",
+    zealot_shock_grenade = "shock_grenade", zealot_fire_grenade = "fire_grenade",
+    adamant_grenade_improved = "adamant_grenade", adamant_shock_mine = "shock_mine",
+    broker_tox_grenade = "tox_grenade", dauntless_holy_grenade = "holy_grenade",
+}
+local grenade_release = {slot = "slot_grenade_ability", type = "grenade_ability", event_kind = "release",
+    action_throw_grenade = true, action_underhand_throw_grenade = true}
+for _, template in ipairs({"frag_grenade", "smoke_grenade", "krak_grenade", "shock_grenade", "fire_grenade",
+    "ogryn_grenade_frag", "ogryn_grenade_box", "ogryn_grenade_box_cluster", "ogryn_grenade_friend_rock",
+    "adamant_grenade", "shock_mine", "tox_grenade", "arc_grenade"}) do
+    husk_weapon_casts[template] = grenade_release
+end
+husk_weapon_casts.holy_grenade = {dual_slot = true, event_kind = "release",
+    action_throw_grenade = true, action_underhand_throw_grenade = true}
+
+local husk_slot_types = {slot_combat_ability = "combat_ability", slot_grenade_ability = "grenade_ability"}
+local husk_shortcut_releases = {
+    zealot_throwing_knives = "grenade_ability_zealot_throwing_knives",
+    broker_flash_grenade = "grenade_ability_quick_flash_grenade",
+    broker_flash_grenade_improved = "grenade_ability_quick_flash_grenade",
+}
+local husk_shortcut_actions = {
+    grenade_ability_zealot_throwing_knives = true,
+    grenade_ability_quick_flash_grenade = true,
+}
+
+local husk_combat_casts = {
+    veteran_combat_ability = "action_veteran_combat_ability",
+    veteran_stealth_combat_ability = "action_veteran_combat_ability",
+    zealot_invisibility = "action_stance_change",
+    ogryn_taunt_shout = "action_shout",
+    ogryn_gunlugger_stance = "action_stance_change",
+    broker_focus = "action_stance_change",
+    broker_punk_rage = "action_stance_change",
+    psyker_shout = "action_shout",
+    adamant_stance = "action_stance_change",
+    psyker_overcharge_stance = "action_stance_change",
+}
+
+local husk_lunge_casts = {
+    zealot_dash = {zealot_dash = true},
+    adamant_charge = {adamant_charge = true},
+    ogryn_charge = {ogryn_charge = true, ogryn_charge_damage = true,
+        ogryn_charge_increased_distance = true, ogryn_charge_bleed = true},
+}
+
+local discharge_abilities = {cryptic_discharge = true, cryptic_discharge_base = true}
+
+local function observe_husk_loadout(self, unit_uuid, previous)
+    local equipped = self:equipped_abilities()
+    local loadout = previous.loadout
+    for _, ability_type in ipairs(ability_types) do
+        local ability = equipped[ability_type]
+        local name = ability and ability.name
+        local old_name = loadout[ability_type]
+        if name ~= old_name then
+            local detector_template, source, confirmation_source
+            if name then
+                local weapon_template = husk_weapon_aliases[name] or name
+                local weapon_cast = husk_weapon_casts[weapon_template]
+                if weapon_cast and (weapon_cast.type == ability_type
+                    or weapon_cast.dual_slot and (ability_type == "combat_ability" or ability_type == "grenade_ability")) then
+                    detector_template, source = weapon_template, "husk_weapon_action"
+                    confirmation_source = weapon_cast.confirmation_source
+                elseif ability_type == "grenade_ability" and husk_shortcut_releases[name] then
+                    detector_template, source = name, "husk_weapon_shortcut"
+                elseif ability_type == "grenade_ability" and name == "cryptic_force_field" then
+                    detector_template, source = name, "husk_personal_shield_spawn"
+                elseif ability_type == "grenade_ability" and name == "cryptic_servo_skull_order" then
+                    detector_template, source = name, "husk_servo_skull_state"
+                elseif ability_type == "grenade_ability" and name == "cryptic_servo_skull_order_base" then
+                    detector_template, source = name, "husk_servo_skull_empowered"
+                elseif ability_type == "combat_ability" and discharge_abilities[name] then
+                    detector_template, source = name, "husk_discharge_sound"
+                elseif ability_type == "combat_ability" and husk_combat_casts[ability.ability_template] then
+                    detector_template, source = ability.ability_template, "husk_combat_action"
+                elseif ability_type == "combat_ability" and husk_lunge_casts[ability.ability_template] then
+                    detector_template, source = ability.name, "husk_lunge_state"
+                elseif ability_type == "combat_ability" and ability.ability_template == "cryptic_precision_stance" then
+                    detector_template, source = ability.ability_template, "husk_ability_active"
+                end
+            end
+            local rows = data_locations.PlayerAbilityCoverage()
+            rows[#rows + 1] = {
+                player_unit_uuid = unit_uuid,
+                ability_type = ability_type,
+                equipped_ability = name,
+                detector_supported = source ~= nil,
+                detector_template = detector_template,
+                confirmation_source = confirmation_source,
+                capture_source = source,
+                time = get_gameplay_time(),
+            }
+            loadout[ability_type] = name
+        end
+    end
+end
+
+local function valid_local_ability(ability)
+    local name = ability and ability.name
+    return type(name) == "string" and name ~= "" and name ~= "none"
+        and name ~= "not_equipped" and name ~= "dummy"
+end
+
+local function observe_local_abilities(self, unit)
+    if not self._is_local_unit or self._unit_data_extension.is_resimulating then return end
+    local unit_uuid = get_unit_uuid(unit)
+    if not unit_uuid then return end
+    local equipped = self:equipped_abilities()
+    local coverage = mod.cache.local_ability_coverage
+    local state = coverage[unit_uuid]
+    if not state then
+        state = {}
+        coverage[unit_uuid] = state
+    end
+    for _, ability_type in ipairs(ability_types) do
+        local ability = equipped[ability_type]
+        local name = valid_local_ability(ability) and ability.name or nil
+        if name ~= state[ability_type] then
+            state[ability_type] = name
+            if name then
+                local psyker = ability_type == "grenade_ability"
+                    and (name == "psyker_smite" or name == "psyker_chain_lightning")
+                local rows = data_locations.PlayerAbilityCoverage()
+                rows[#rows + 1] = {
+                    player_unit_uuid = unit_uuid,
+                    ability_type = ability_type,
+                    equipped_ability = name,
+                    detector_supported = psyker,
+                    detector_template = psyker and name or ability.ability_template,
+                    capture_source = psyker and "native_weapon_action" or "native_ability_use",
+                    time = get_gameplay_time(),
+                }
+            end
+        end
+    end
+
+end
+
+local function observe_native_ability_use(self, ability_type, actual, source)
+    if not self._is_local_unit or not self._unit_data_extension
+        or self._unit_data_extension.is_resimulating
+        or (ability_type ~= "combat_ability" and ability_type ~= "grenade_ability") then return end
+    local ability = self._equipped_abilities[ability_type]
+    if not valid_local_ability(ability) then return end
+    local unit_uuid = get_unit_uuid(self._unit)
+    if not unit_uuid then return end
+    local data = self._unit_data_extension
+    local direct = data:read_component(ability_type .. "_action")
+    local inventory = data:read_component("inventory")
+    local weapon = data:read_component("weapon_action")
+    local slot = ability_type == "combat_ability" and "slot_combat_ability" or "slot_grenade_ability"
+    local component = inventory and inventory.wielded_slot == slot and weapon or direct
+    local action = component and component.current_action_name
+    if action == "none" or action == "" then action = nil end
+    local charges
+    if (ability.usage_cost_type or "charges") == "charges"
+        and type(actual) == "number" and actual == actual and actual >= 0 and actual < math.huge then
+        charges = actual
+    end
+    local rows = data_locations.PlayerAbilities()
+    rows[#rows + 1] = {
+        event_kind = "native_use",
+        player_unit_uuid = unit_uuid,
+        ability_type = ability_type,
+        ability_name = ability.name,
+        action_name = action,
+        charges_spent = charges,
+        capture_source = source or "native_ability_use",
+        time = get_gameplay_time(),
+    }
+end
+
+local function observe_psyker_weapon_use(self)
+    local extension = self._ability_extension
+    local data = self._unit_data_extension
+    if not extension or not extension._is_local_unit or data.is_resimulating then return end
+    local ability = extension._equipped_abilities.grenade_ability
+    local name = valid_local_ability(ability) and ability.name
+    local weapon = data:read_component("weapon_action")
+    local action = weapon.current_action_name
+    if weapon.template_name == name
+        and ((name == "psyker_smite" and action == "action_use_power")
+            or (name == "psyker_chain_lightning" and (action == "action_spread" or action == "action_spread_charged"))) then
+        observe_native_ability_use(extension, "grenade_ability", nil, "native_weapon_action")
+    end
+end
+
+local function record_husk_cast(unit_uuid, ability_type, template, action, source, start_time, event_kind, time)
+    local rows = data_locations.PlayerAbilities()
+    rows[#rows + 1] = {
+        event_kind = event_kind or "cast",
+        player_unit_uuid = unit_uuid,
+        ability_type = ability_type,
+        ability_name = template,
+        action_name = action,
+        capture_source = source,
+        action_start_time = start_time,
+        time = time or get_gameplay_time(),
+    }
+end
+
+local function observe_discharge_sound(_, _, object_id, event_id)
+    if rawget(NetworkLookup.player_character_sounds, event_id) ~= "wwise/events/player/play_player_ability_discharge" then
+        return
+    end
+    local unit = managers_state.unit_spawner:unit(object_id)
+    local unit_id = get_unit_uuid(unit)
+    local state = unit_id and mod.cache.husk_ability_actions[unit_id]
+    local ability = state and state.loadout.combat_ability
+    if discharge_abilities[ability] then
+        record_husk_cast(unit_id, "combat_ability", ability, "discharge_sound", "husk_discharge_sound")
+    end
+end
+
+local function claim_ability_deployment(unit)
+    local seen = mod.cache.ability_deployment_units
+    if seen[unit] then return false end
+    seen[unit] = true
+    return managers_state.unit_spawner:is_hot_join_sync_complete()
+end
+
+-- The client can receive a spawn, consumption or assist without seeing a
+-- cast. Correlate to an observed action before assigning it to an ability slot.
+local function confirm_ability_attempt(owner, template, source, kind)
+    local owner_id = owner and get_unit_uuid(owner)
+    local state = owner_id and mod.cache.husk_ability_actions[owner_id]
+    local pending = state and state.deployment
+    if not pending or pending.template ~= template then return end
+    local time = get_gameplay_time()
+    -- Spawn/RPC can follow the last weapon snapshot. Expire stale requests;
+    -- retrying actions (Stimm Field) refresh this while they are observed.
+    if time < pending.observed_at or time - pending.observed_at > 1 then return end
+    state.deployment = nil
+    record_husk_cast(owner_id, pending.ability_type, template, pending.action, source,
+        pending.start_time, kind, time)
+end
+
+local function confirm_ability_deployment(unit, owner, template, source)
+    if claim_ability_deployment(unit) then
+        confirm_ability_attempt(owner, template, source, "deployment_confirmed")
+    end
+end
+
+local function observe_syringe_assist(self, _, peer, player_id, _, _, assist_type_id)
+    if NetworkLookup.assist_type_lookup[assist_type_id] ~= "syringe_dauntless" then return end
+    local player = self:player(peer, player_id)
+    confirm_ability_attempt(player and player.player_unit, "dauntless_syringe", "husk_syringe_assist", "injection_confirmed")
+end
+
+local function observe_skull_order(self, unit)
+    local owner_id = get_unit_uuid(self._owner_unit)
+    local owner = owner_id and mod.cache.husk_ability_actions[owner_id]
+    if not owner or owner.loadout.grenade_ability ~= "cryptic_servo_skull_order"
+        or not GameSession.game_object_exists(self._game_session, self._game_object_id) then return end
+    local state = GameSession.game_object_field(self._game_session, self._game_object_id, "state")
+    local active = state == skull_states.inject_ally or state == skull_states.flamethrower
+        or state == skull_states.flamethrower_shooting
+    local cache = mod.cache.ability_skull_states
+    if active and cache[unit] == false then
+        local action = state == skull_states.inject_ally and "inject_ally" or "flamethrower"
+        record_husk_cast(owner_id, "grenade_ability", "cryptic_servo_skull_order", action, "husk_servo_skull_state")
+    end
+    cache[unit] = active
+end
+
+-- The base order starts this effect on the skull when empowerment is applied.
+-- FX starts are replayed at join; the effect buffer index is reusable after stop.
+local function observe_skull_empowerment(_, _, buffer_index, template_id, unit_id)
+    -- This observer only recognizes one effect; unknown IDs are not ours to decode.
+    if rawget(NetworkLookup.effect_templates, template_id) ~= "companion_servo_skull_empowered_effect" then return end
+    local effects = mod.cache.ability_skull_effects
+    if effects[buffer_index] then return end
+    effects[buffer_index] = true
+    local spawner = managers_state.unit_spawner
+    if not spawner:is_hot_join_sync_complete() then return end
+    local skull = spawner:unit(unit_id)
+    local player = skull and managers_state.player_unit_spawn:owner(skull)
+    local owner_id = player and get_unit_uuid(player.player_unit)
+    local owner = owner_id and mod.cache.husk_ability_actions[owner_id]
+    if owner and owner.loadout.grenade_ability == "cryptic_servo_skull_order_base" then
+        record_husk_cast(owner_id, "grenade_ability", "cryptic_servo_skull_order_base", "empowered", "husk_servo_skull_empowered")
+    end
+end
+
+local function stop_skull_empowerment(_, _, buffer_index, is_player_effect)
+    if not is_player_effect then mod.cache.ability_skull_effects[buffer_index] = nil end
+end
+
+local shield_weapon_by_unit_name = {
+    ["content/characters/player/human/attachments_combat/psyker_shield/shield_wall_functional"] = "psyker_force_field",
+    ["content/characters/player/human/attachments_combat/psyker_shield/shield_sphere_functional"] = "psyker_force_field_dome",
+}
+
+local shield_match_window = 0.25
+
+local function queue_shield_spawn(unit, owner, template)
+    if not claim_ability_deployment(unit) then return end
+    local owner_id = get_unit_uuid(owner)
+    local state = owner_id and mod.cache.husk_ability_actions[owner_id]
+    if not state then return end
+    local spawns = state.shield_spawns
+    if not spawns then
+        spawns = {}
+        state.shield_spawns = spawns
+    end
+    spawns[#spawns + 1] = {template = template, time = get_gameplay_time()}
+end
+
+local function match_shield_deployments(unit_id, state)
+    local spawns, attempts = state.shield_spawns, state.shield_attempts
+    if not spawns and not attempts then return end
+    local time = get_gameplay_time()
+    -- The spawn callback can precede application of the matching weapon snapshot.
+    -- Wait for that snapshot before letting an older attempt claim the spawn.
+    while spawns and spawns[1] and time >= spawns[1].time + shield_match_window do
+        local spawn = table.remove(spawns, 1)
+        local best
+        if attempts then
+            for i, attempt in ipairs(attempts) do
+                local age = spawn.time - attempt.start_time
+                if attempt.template == spawn.template and age >= 0 and age <= shield_match_window
+                    and attempt.observed_at <= spawn.time + shield_match_window
+                    and (not best or attempt.start_time > attempts[best].start_time) then
+                    best = i
+                end
+            end
+        end
+        if best then
+            local attempt = table.remove(attempts, best)
+            record_husk_cast(unit_id, attempt.ability_type, attempt.template, attempt.action, "husk_deployable_spawn",
+                attempt.start_time, "deployment_confirmed", spawn.time)
+        end
+    end
+    if spawns and #spawns == 0 then state.shield_spawns = nil end
+    if attempts then
+        for i = #attempts, 1, -1 do
+            if time > attempts[i].start_time + 2 * shield_match_window then
+                table.remove(attempts, i)
+            end
+        end
+        if #attempts == 0 then state.shield_attempts = nil end
+    end
+end
+
+local function observe_ability_deployable_spawn(self, unit, object_id, is_husk)
+    if not is_husk then return end
+    local session = managers_state.game_session:game_session()
+    local field = GameSession.game_object_field
+    local unit_template = self._unit_template_network_lookup[field(session, object_id, "unit_template")]
+    local template
+    if unit_template == "psyker_force_field" then
+        local unit_name = NetworkLookup.force_field_unit_names[field(session, object_id, "unit_name_id")]
+        template = shield_weapon_by_unit_name[unit_name]
+    elseif unit_template == "broker_stimm_field_crate_deployable" then
+        template = "broker_stimm_field"
+    elseif unit_template == "cryptic_personal_force_field" then
+        if not claim_ability_deployment(unit) then return end
+        local owner_unit = managers_state.unit_spawner:unit(field(session, object_id, "owner_unit_id"))
+        local owner_id = get_unit_uuid(owner_unit)
+        local state = owner_id and mod.cache.husk_ability_actions[owner_id]
+        if state and state.loadout.grenade_ability == "cryptic_force_field" then
+            local remaining = field(session, object_id, "remaining_duration")
+            local max_duration = field(session, object_id, "max_duration")
+            if remaining > 0 and max_duration - remaining <= 1 then
+                record_husk_cast(owner_id, "grenade_ability", "cryptic_force_field", "shield_spawn",
+                    "husk_personal_shield_spawn", nil, "deployment_confirmed")
+            end
+        end
+        return
+    end
+    if not template then return end
+    local owner = managers_state.unit_spawner:unit(field(session, object_id, "owner_unit_id"))
+    if unit_template == "psyker_force_field" then
+        queue_shield_spawn(unit, owner, template)
+    else
+        confirm_ability_deployment(unit, owner, template, "husk_deployable_spawn")
+    end
+end
+
+-- IDs are the sorted predictable_units list in predicted_unit_unit_template.
+local predicted_deployment_weapons = {"dauntless_banner", "dauntless_area_buff_drone"}
+
+local function observe_predicted_deployment(self, _, peer, local_player_id, component_id, context_id)
+    local component = NetworkLookup.action_handler_component_names[component_id]
+    if component ~= "weapon_action" then return end
+    local hash = Application.make_hash(peer, local_player_id, component, context_id)
+    local prepared = self._prepared_units[hash]
+    if not prepared then return end
+    for _, entry in ipairs(prepared) do
+        if entry.unit and entry.peer_id == peer and entry.local_player_id == local_player_id
+            and entry.action_component_name == component and entry.action_context_id == context_id then
+            local object_id = managers_state.unit_spawner:game_object_id(entry.unit)
+            local session = managers_state.game_session:game_session()
+            local template = object_id and predicted_deployment_weapons[GameSession.game_object_field(session, object_id, "unit_name_id")]
+            if template then
+                local player = Managers.player:player(peer, local_player_id)
+                confirm_ability_deployment(entry.unit, player and player.player_unit, template, "husk_predicted_consumption")
+            end
+            return
+        end
+    end
+end
+
+local function observe_drone_launch(self, state, unit)
+    if (state ~= "true_flight" and state ~= "deployed") or self._projectile_template.name ~= "area_buff_drone" then return end
+    local owner_id = GameSession.game_object_field(self._game_session, self._game_object_id, "owner_unit_id")
+    local owner = managers_state.unit_spawner:unit(owner_id)
+    confirm_ability_deployment(unit, owner, "adamant_area_buff_drone", "husk_projectile_launch")
+end
+
+local function observe_husk_ability(self, unit)
+    local data = ScriptUnit.extension(unit, "unit_data_system")
+    local weapon = data:read_component("weapon_action")
+    local combat = data:read_component("combat_ability_action")
+    local inventory = data:read_component("inventory")
+    if not weapon or not combat or not inventory then return end
+    local lunge = data:read_component("lunge_character_state")
+    local is_lunging = lunge and lunge.is_lunging
+    local combat_ability = data:read_component("combat_ability")
+    local combat_active = combat_ability and combat_ability.active
+
+    local unit_uuid = get_unit_uuid(unit)
+    local cache = mod.cache.husk_ability_actions
+    local previous = cache[unit_uuid]
+    local template, action, start, slot = weapon.template_name, weapon.current_action_name, weapon.start_t, inventory.wielded_slot
+    local combat_template, combat_action = combat.template_name, combat.current_action_name
+    if previous then
+        local cast = husk_weapon_casts[template]
+        local ability_type = cast and (cast.dual_slot and husk_slot_types[slot] or cast.slot == slot and cast.type)
+        if ability_type and cast[action] == true and type(start) == "number" then
+            local changed = previous.template ~= template or previous.action ~= action or previous.start ~= start or previous.slot ~= slot
+            if cast.confirmation_source then
+                local time = get_gameplay_time()
+                local shield = template == "psyker_force_field" or template == "psyker_force_field_dome"
+                if changed then
+                    local attempt = {template = template, action = action, start_time = start,
+                        ability_type = ability_type, observed_at = time}
+                    if shield then
+                        local attempts = previous.shield_attempts
+                        if not attempts then
+                            attempts = {}
+                            previous.shield_attempts = attempts
+                        end
+                        attempts[#attempts + 1] = attempt
+                    else
+                        previous.deployment = attempt
+                    end
+                    record_husk_cast(unit_uuid, ability_type, template, action, "husk_weapon_action", start, cast.event_kind, time)
+                elseif not shield and previous.deployment then
+                    previous.deployment.observed_at = time
+                end
+            elseif changed then
+                record_husk_cast(unit_uuid, ability_type, template, action, "husk_weapon_action", start, cast.event_kind)
+            end
+        end
+        if husk_shortcut_actions[action] and type(start) == "number"
+            and (previous.action ~= action or previous.start ~= start or previous.template ~= template) then
+            local ability = self:equipped_abilities().grenade_ability
+            local name = ability and ability.name
+            if husk_shortcut_releases[name] == action then
+                record_husk_cast(unit_uuid, "grenade_ability", name, action, "husk_weapon_shortcut", start, "release")
+            end
+        end
+        if is_lunging and previous.is_lunging == false then
+            local ability = self:equipped_abilities().combat_ability
+            local templates = ability and husk_lunge_casts[ability.ability_template]
+            if templates and templates[lunge.lunge_template] then
+                record_husk_cast(unit_uuid, "combat_ability", ability.name, lunge.lunge_template, "husk_lunge_state")
+            end
+        end
+        -- The toggle can finish before its current action reaches the husk.
+        if combat_active == true and previous.combat_active == false
+            and previous.loadout.combat_ability == "cryptic_precision_stance" then
+            local ability = self:equipped_abilities().combat_ability
+            if ability and ability.name == previous.loadout.combat_ability then
+                record_husk_cast(unit_uuid, "combat_ability", ability.name, "stance_activated", "husk_ability_active")
+            end
+        end
+        if combat_action and husk_combat_casts[combat_template] == combat_action
+            and (previous.combat_template ~= combat_template or previous.combat_action ~= combat_action) then
+            record_husk_cast(unit_uuid, "combat_ability", combat_template, combat_action, "husk_combat_action")
+        end
+    else
+        previous = {loadout = {}}
+        cache[unit_uuid] = previous
+    end
+    match_shield_deployments(unit_uuid, previous)
+    observe_husk_loadout(self, unit_uuid, previous)
+    previous.is_lunging = is_lunging
+    previous.combat_active = combat_active
+    previous.template, previous.action, previous.start, previous.slot = template, action, start, slot
+    previous.combat_template, previous.combat_action = combat_template, combat_action
+end
+
 --Datasource template array--
 datasource_templates = {
     {name = "ClientAttackWounds", hook_templates = {}},
@@ -1192,7 +1729,11 @@ datasource_templates = {
                 hook_class = CLASS.UnitSpawnerManager,
                 hook_functions = {
                     _add_network_unit = add_network_unit,
-                    _remove_network_unit = function(_, unit) utilities.unregister_unit(unit) end,
+                    _remove_network_unit = function(_, unit)
+                        mod.cache.ability_deployment_units[unit] = nil
+                        mod.cache.ability_skull_states[unit] = nil
+                        utilities.unregister_unit(unit)
+                    end,
                 },
             },
         },
@@ -1359,20 +1900,38 @@ datasource_templates = {
             },
         },
     },
+    {name = "PlayerAbilityCoverage", hook_templates = {}},
     {   name = "PlayerAbilities",
         hook_templates = {
+            {hook_class = CLASS.ActionDamageTarget, hook_functions = {start = observe_psyker_weapon_use}},
+            {hook_class = CLASS.ActionChainLightning, hook_functions = {start = observe_psyker_weapon_use}},
+            {hook_class = CLASS.UnitSpawnerManager, hook_functions = {_add_network_unit = observe_ability_deployable_spawn}},
+            {hook_class = CLASS.PredictedUnitSpawnerSystem, hook_functions = {rpc_predicted_unit_consumed = observe_predicted_deployment}},
+            {hook_class = CLASS.ProjectileHuskLocomotionExtension, hook_functions = {_switch_locomotion_state = observe_drone_launch}},
+            {hook_class = CLASS.PlayerManager, hook_functions = {rpc_player_assisted_team = observe_syringe_assist}},
+            {hook_class = CLASS.PlayerUnitFxExtension, hook_functions = {rpc_play_player_sound = observe_discharge_sound}},
+            {hook_class = CLASS.FlyingCompanionHuskMovementExtension, hook_functions = {post_update = observe_skull_order}},
+            {hook_class = CLASS.FxSystem, hook_functions = {
+                rpc_start_template_effect = observe_skull_empowerment, rpc_stop_template_effect = stop_skull_empowerment,
+            }},
             {
                 hook_class = CLASS.PlayerUnitAbilityExtension,
                 hook_functions = 
                 {
-                    update = PlayerAbilityExtensionUpdate,
+                    update = function(self, unit, dt, t)
+                        observe_local_abilities(self, unit)
+                        PlayerAbilityExtensionUpdate(self, unit, dt, t)
+                    end,
                 },
             },
             {
                 hook_class = CLASS.PlayerHuskAbilityExtension,
-                hook_functions = 
+                hook_functions =
                 {
-                    update = PlayerAbilityExtensionUpdate,
+                    update = function(self, unit, dt, t)
+                        observe_husk_ability(self, unit)
+                        PlayerAbilityExtensionUpdate(self, unit, dt, t)
+                    end,
                 },
             },
         },
@@ -1413,6 +1972,7 @@ local output = {
     data_locations = data_locations,
     record_interaction = record_interaction,
     read_defender_state = read_defender_state,
+    observe_native_ability_use = observe_native_ability_use,
     bind_attack_observer = function(observer) observe_attack_report = observer end,
     bind_utilities = function(shared)
         utilities = shared

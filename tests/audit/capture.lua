@@ -60,6 +60,11 @@ table.mirror_array_inplace = function(t)
     return t
 end
 
+CLASS.PlayerUnitAbilityExtension.consume_ability_usage_cost = function(self)
+    if self.fail then error(self.fail, 0) end
+    return 3, self.actual, nil, "tail"
+end
+CLASS.ActionActivateForceShield._consume_ability_usage_cost = function() return 1, 1, nil, "shield" end
 local material_calls = 0
 CLASS.PickupSystem.rpc_player_collected_materials = function(_, channel, peer, material, size)
     assert(channel == 7 and peer == "unresolved-peer" and material == 1 and size == 1)
@@ -169,6 +174,106 @@ check("wrapper preserves order, results and original failures", function()
     assert(#mod.errors == 2 and mod.hook_counts[sample].method == 1)
 end)
 
+check("local ability use preserves native results and records actual evidence", function()
+    local events, coverage = rows.PlayerAbilities, rows.PlayerAbilityCoverage
+    local offset, coverage_offset = #events, #coverage
+    local components = {
+        weapon_action = {template_name = "psyker_smite", current_action_name = "none"},
+        inventory = {wielded_slot = "slot_grenade_ability"},
+        combat_ability_action = {current_action_name = "action_shout"},
+        grenade_ability_action = {current_action_name = "none"},
+    }
+    local data = {is_resimulating = false, read_component = function(_, name) return components[name] end}
+    local equipped = {combat_ability = {name = "veteran_shout", ability_template = "veteran_combat_ability"},
+        grenade_ability = {name = "psyker_smite"}}
+    local extension = {
+        _is_local_unit = true, _unit = actor, _unit_data_extension = data, _equipped_abilities = equipped,
+        equipped_abilities = function(self) return self._equipped_abilities end,
+        ability_enabled = function() return false end,
+        remaining_ability_charges = function() return 0 end,
+        actual = 2,
+    }
+    local class = CLASS.PlayerUnitAbilityExtension
+    class.update(extension, actor, 0, 12)
+    assert(#coverage == coverage_offset + 2)
+    assert(coverage[coverage_offset + 1].equipped_ability == "veteran_shout"
+        and coverage[coverage_offset + 1].detector_supported == false)
+    assert(coverage[coverage_offset + 2].equipped_ability == "psyker_smite"
+        and coverage[coverage_offset + 2].detector_supported == true)
+    local function expect_tuple(...)
+        assert(select("#", ...) == 4 and select(1, ...) == 3 and select(2, ...) == extension.actual
+            and select(3, ...) == nil and select(4, ...) == "tail")
+    end
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    local row = events[offset + 1]
+    assert(row.event_kind == "native_use" and row.ability_name == "veteran_shout"
+        and row.ability_type == "combat_ability" and row.action_name == "action_shout"
+        and row.player_unit_uuid == uuid(actor) and row.charges_spent == 2
+        and row.capture_source == "native_ability_use")
+    extension.actual = 0
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    assert(events[offset + 2].charges_spent == 0)
+    equipped.combat_ability.usage_cost_type = "resource"
+    extension.actual = 7
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    assert(events[offset + 3].charges_spent == nil)
+    extension.actual = math.huge
+    equipped.combat_ability.usage_cost_type = "charges"
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    assert(events[offset + 4].charges_spent == nil)
+    data.is_resimulating = true
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    data.is_resimulating = false
+    extension._is_local_unit = false
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    extension._is_local_unit = true
+    assert(#events == offset + 4)
+    local failure = {}
+    extension.fail = failure
+    local ok, err = pcall(class.consume_ability_usage_cost, extension, "combat_ability")
+    assert(not ok and err == failure and #events == offset + 4)
+    extension.fail = nil
+
+    components.weapon_action.current_action_name = "action_use_power"
+    local action = {_ability_extension = extension, _unit_data_extension = data}
+    CLASS.ActionDamageTarget.start(action)
+    local psyker = events[offset + 5]
+    assert(psyker.event_kind == "native_use" and psyker.ability_name == "psyker_smite"
+        and psyker.action_name == "action_use_power" and psyker.charges_spent == nil
+        and psyker.capture_source == "native_weapon_action")
+    data.is_resimulating = true
+    CLASS.ActionDamageTarget.start(action)
+    data.is_resimulating = false
+    extension._is_local_unit = false
+    CLASS.ActionDamageTarget.start(action)
+    extension._is_local_unit = true
+    assert(#events == offset + 5)
+    equipped.grenade_ability = {name = "psyker_chain_lightning"}
+    components.weapon_action.template_name = "psyker_chain_lightning"
+    components.weapon_action.current_action_name = "action_spread"
+    CLASS.ActionChainLightning.start(action)
+    components.weapon_action.current_action_name = "action_spread_charged"
+    CLASS.ActionChainLightning.start(action)
+    assert(events[offset + 6].action_name == "action_spread"
+        and events[offset + 7].action_name == "action_spread_charged")
+    local shield = {_ability_extension = extension, _ability_type = "combat_ability", _capacitance_cost_when_empty = 0.5}
+    local function expect_shield(...)
+        assert(select("#", ...) == 4 and select(1, ...) == 1 and select(2, ...) == 1
+            and select(3, ...) == nil and select(4, ...) == "shield")
+    end
+    expect_shield(CLASS.ActionActivateForceShield._consume_ability_usage_cost(shield))
+    assert(#events == offset + 8 and events[offset + 8].capture_source == "native_weapon_action"
+        and events[offset + 8].charges_spent == nil)
+    equipped.grenade_ability = {name = "dummy"}
+    local previous_coverage = #coverage
+    class.update(extension, actor, 0, 12)
+    assert(#coverage == previous_coverage)
+    mod:disable_all_hooks()
+    expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
+    assert(#events == offset + 8)
+    mod:enable_all_hooks()
+end)
+
 check("unresolved material collector", function()
     CLASS.PickupSystem.rpc_player_collected_materials({}, 7, "unresolved-peer", 1, 1)
     local material = assert(rows.PickupSystem[1])
@@ -263,6 +368,465 @@ check("swapped pickup and pre-unequip item", function()
     local slot = {item = {name = "test_sword"}}
     CLASS.PlayerHuskVisualLoadoutExtension.rpc_player_unequip_item_from_slot({_equipment = {slot_primary = slot}}, 7, 1, 1)
     assert(slot.item == nil and rows.PlayerHuskVisualLoadoutExtension[1].item_name == "test_sword")
+end)
+
+check("husk casts count observed commit phases only", function()
+    local weapon = {template_name = "dauntless_prayer", current_action_name = "action_pray", start_t = 1}
+    local combat = {template_name = "veteran_combat_ability", current_action_name = "action_aim"}
+    local inventory = {wielded_slot = "slot_combat_ability"}
+    local lunge = {is_lunging = true, lunge_template = "zealot_dash"}
+    local combat_ability = {active = false}
+    local components = {weapon_action = weapon, combat_ability_action = combat, inventory = inventory,
+        lunge_character_state = lunge, combat_ability = combat_ability}
+    local original_script_unit = ScriptUnit
+    ScriptUnit = {extension = function()
+        return {read_component = function(_, name) return components[name] end}
+    end}
+    local equipped = {
+        combat_ability = {name = "dauntless_prayer"},
+        grenade_ability = {name = "unmapped_blitz"},
+    }
+    local husk = {
+        ability_enabled = function() return false end,
+        equipped_abilities = function() return equipped end,
+    }
+    local coverage = rows.PlayerAbilityCoverage
+    local coverage_offset = #coverage
+    local events = rows.PlayerAbilities
+    local offset = #events
+    local function update()
+        CLASS.PlayerHuskAbilityExtension.update(husk, actor, 0, 12)
+    end
+    update() -- Join during an active cast.
+    update()
+    weapon.current_action_name = "action_wield"
+    update()
+    assert(#events == offset)
+    weapon.current_action_name, weapon.start_t = "action_pray", 2
+    update()
+    update()
+    weapon.start_t = 3 -- Same phase in a later cast.
+    update()
+    equipped.combat_ability = {name = "dauntless_whip"}
+    weapon.template_name, weapon.current_action_name, weapon.start_t = "dauntless_whip", "action_whip_left", 4
+    update()
+    weapon.current_action_name, weapon.start_t = "action_whip_right", 5
+    update()
+    combat.current_action_name = "action_veteran_combat_ability"
+    update()
+    update()
+    local direct_casts = {
+        {"psyker_discharge_shout_improved", "psyker_shout", "action_shout"},
+        {"adamant_stance", "adamant_stance", "action_stance_change"},
+        {"psyker_overcharge_stance", "psyker_overcharge_stance", "action_stance_change"},
+        {"veteran_combat_ability_stealth", "veteran_stealth_combat_ability", "action_veteran_combat_ability"},
+        {"zealot_invisibility", "zealot_invisibility", "action_stance_change"},
+        {"ogryn_ranged_stance", "ogryn_gunlugger_stance", "action_stance_change"},
+        {"ogryn_taunt_shout", "ogryn_taunt_shout", "action_shout"},
+        {"broker_ability_focus", "broker_focus", "action_stance_change"},
+        {"broker_ability_punk_rage", "broker_punk_rage", "action_stance_change"},
+    }
+    for i, cast in ipairs(direct_casts) do
+        equipped.combat_ability = {name = cast[1], ability_template = cast[2]}
+        combat.template_name, combat.current_action_name = cast[2], "action_aim"
+        update()
+        assert(#events == offset + 4 + i)
+        combat.current_action_name = cast[3]
+        update()
+        update()
+        assert(#events == offset + 5 + i and events[#events].ability_name == cast[2])
+    end
+    equipped.combat_ability = {name = "psyker_force_field_dome"}
+    weapon.template_name, weapon.start_t = "psyker_force_field_dome", 6
+    for _, action in ipairs({"action_wield", "action_aim_force_field", "action_cancel"}) do
+        weapon.current_action_name = action
+        update()
+    end
+    assert(#events == offset + 5 + #direct_casts)
+    weapon.current_action_name, weapon.start_t = "action_place_force_field", 7
+    update()
+    update()
+    assert(#events == offset + 6 + #direct_casts)
+    local dome = events[#events]
+    equipped.combat_ability = {name = "cryptic_chordclaw", ability_template = "cryptic_chordclaw"}
+    combat.template_name, combat.current_action_name = "cryptic_chordclaw", "action_activate"
+    weapon.template_name, weapon.current_action_name, weapon.start_t = "cryptic_transonic_claw", "action_instant_use", 8
+    update()
+    assert(#events == offset + 6 + #direct_casts)
+    for i, action in ipairs({"action_lunge_aim_transition_from_instant", "action_lunge_aim_transition_from_charge"}) do
+        weapon.current_action_name, weapon.start_t = action, 8 + i
+        update()
+        update()
+        assert(#events == offset + 6 + #direct_casts + i)
+        assert(events[#events].ability_name == "cryptic_transonic_claw" and events[#events].action_name == action)
+    end
+    equipped.grenade_ability = {name = "dauntless_prayer"}
+    inventory.wielded_slot = "slot_grenade_ability"
+    weapon.template_name, weapon.current_action_name, weapon.start_t = "dauntless_prayer", "action_pray", 11
+    update()
+    assert(events[#events].ability_type == "grenade_ability" and events[#events].event_kind == "cast")
+    equipped.grenade_ability = {name = "veteran_frag_grenade"}
+    weapon.template_name, weapon.current_action_name, weapon.start_t = "frag_grenade", "action_underhand_throw_grenade", 12
+    update()
+    update()
+    assert(#events == offset + 10 + #direct_casts and events[#events].event_kind == "release")
+    local before_lunges = #events
+    lunge.is_lunging = false
+    update()
+    lunge.is_lunging = true
+    update() -- Chordclaw is equipped, not Fury.
+    assert(#events == before_lunges)
+    local lunges = {
+        {"zealot_dash", "zealot_dash", "zealot_dash"},
+        {"ogryn_charge_increased_distance", "ogryn_charge", "ogryn_charge_increased_distance"},
+        {"adamant_charge", "adamant_charge", "adamant_charge"},
+    }
+    for i, cast in ipairs(lunges) do
+        equipped.combat_ability = {name = cast[1], ability_template = cast[2]}
+        combat.template_name, combat.current_action_name = cast[2], "action_state_change"
+        lunge.is_lunging = false
+        update()
+        assert(#events == before_lunges + i - 1)
+        lunge.is_lunging, lunge.lunge_template = true, cast[3]
+        update()
+        update()
+        assert(#events == before_lunges + i and events[#events].ability_name == cast[1]
+            and events[#events].capture_source == "husk_lunge_state" and not events[#events].charge_delta)
+    end
+    local before_stance = #events
+    equipped.combat_ability = {name = "cryptic_precision_stance", ability_template = "cryptic_precision_stance"}
+    combat.template_name, combat.current_action_name = "cryptic_precision_stance", "none"
+    combat_ability.active = true
+    update() -- Already active when first seen with this loadout.
+    assert(#events == before_stance)
+    combat_ability.active = false
+    combat.current_action_name = "action_stance_change"
+    update() -- A toggle action by itself does not establish activation.
+    assert(#events == before_stance)
+    combat.current_action_name = "none"
+    for i = 1, 2 do
+        combat_ability.active = true
+        update()
+        update()
+        assert(#events == before_stance + i and events[#events].capture_source == "husk_ability_active"
+            and events[#events].ability_name == "cryptic_precision_stance"
+            and events[#events].action_name == "stance_activated")
+        combat_ability.active = false
+        update()
+        assert(#events == before_stance + i)
+    end
+    local before_discharge = #events
+    NetworkLookup.player_character_sounds = setmetatable({"wwise/events/player/play_player_ability_discharge"}, {
+        __index = function(_, id) error("unknown sound: " .. tostring(id)) end,
+    })
+    local sound = CLASS.PlayerUnitFxExtension.rpc_play_player_sound
+    local errors_before = #mod.errors
+    sound({}, 7, actor.id, 100)
+    sound({}, 7, actor.id, 1) -- Wrong equipped ability.
+    assert(#events == before_discharge and #mod.errors == errors_before)
+    local discharge_variants = {"cryptic_discharge_base", "cryptic_discharge"}
+    for i, name in ipairs(discharge_variants) do
+        equipped.combat_ability = {name = name, ability_template = name}
+        combat.template_name, combat.current_action_name = name, "action_activate"
+        update()
+        assert(#events == before_discharge + i - 1) -- No second detector on the action path.
+        combat.current_action_name = "none"
+        update()
+        sound({}, 7, actor.id, 1)
+        assert(#events == before_discharge + i and events[#events].ability_name == name
+            and events[#events].capture_source == "husk_discharge_sound" and not events[#events].charge_delta)
+    end
+    ScriptUnit = original_script_unit
+    assert(dome.ability_name == "psyker_force_field_dome" and dome.action_start_time == 7
+        and dome.event_kind == "deployment_attempt" and not dome.charge_delta)
+    assert(events[offset + 1].ability_name == "dauntless_prayer" and events[offset + 1].action_start_time == 2)
+    assert(events[offset + 2].action_start_time == 3)
+    assert(events[offset + 3].action_name == "action_whip_left" and events[offset + 4].action_name == "action_whip_right")
+    local shout = events[offset + 5]
+    assert(shout.capture_source == "husk_combat_action" and shout.player_unit_uuid == uuid(actor))
+    assert(shout.event_kind == "cast" and not shout.charge_delta)
+    assert(#coverage == coverage_offset + 8 + #direct_casts + #lunges + #discharge_variants)
+    local by_name = {}
+    for i = coverage_offset + 1, #coverage do
+        local row = coverage[i]
+        by_name[row.equipped_ability] = row
+        assert(row.player_unit_uuid == uuid(actor))
+    end
+    assert(by_name.dauntless_prayer.detector_supported
+        and by_name.dauntless_prayer.detector_template == "dauntless_prayer")
+    assert(by_name.dauntless_prayer.ability_type == "grenade_ability")
+    assert(by_name.veteran_frag_grenade.detector_template == "frag_grenade")
+    for _, name in ipairs(discharge_variants) do
+        assert(by_name[name].detector_supported and by_name[name].detector_template == name
+            and by_name[name].capture_source == "husk_discharge_sound")
+    end
+    assert(by_name.cryptic_precision_stance.detector_supported
+        and by_name.cryptic_precision_stance.capture_source == "husk_ability_active")
+    for _, cast in ipairs(lunges) do
+        assert(by_name[cast[1]].detector_supported and by_name[cast[1]].detector_template == cast[1])
+    end
+    assert(by_name.unmapped_blitz.detector_supported == false)
+    assert(by_name.dauntless_whip.capture_source == "husk_weapon_action")
+    assert(by_name.psyker_force_field_dome.detector_supported
+        and by_name.psyker_force_field_dome.capture_source == "husk_weapon_action")
+    assert(by_name.cryptic_chordclaw.detector_supported
+        and by_name.cryptic_chordclaw.detector_template == "cryptic_transonic_claw")
+    for _, cast in ipairs(direct_casts) do
+        local row = by_name[cast[1]]
+        assert(row.detector_supported and row.detector_template == cast[2]
+            and row.capture_source == "husk_combat_action")
+    end
+end)
+
+check("deployment evidence matches one live attempt from its owner", function()
+    local owner = unit(31, false, 1)
+    local now = 12
+    local original_script_unit, original_session = ScriptUnit, GameSession
+    local original_time, original_player, original_hash = Managers.time.time, Managers.player.player, Application.make_hash
+    local original_game_session, original_game_id = Managers.state.game_session, unit_spawner.game_object_id
+    local original_sync_complete = unit_spawner.is_hot_join_sync_complete
+    local original_player_spawn = Managers.state.player_unit_spawn
+    local sync_complete = false
+    local fields = {}
+    local weapon = {template_name = "psyker_force_field_dome", current_action_name = "action_place_force_field", start_t = 1}
+    local inventory = {wielded_slot = "slot_combat_ability"}
+    local components = {weapon_action = weapon, combat_ability_action = {}, inventory = inventory}
+    ScriptUnit = {extension = function()
+        return {read_component = function(_, name) return components[name] end}
+    end}
+    Managers.time.time = function() return now end
+    Managers.player.player = function(_, peer, id)
+        if peer == "ally" and id == 1 then return {player_unit = owner} end
+    end
+    Managers.state.game_session = {game_session = function() return true end}
+    unit_spawner.game_object_id = function(_, value) return value.id end
+    unit_spawner.is_hot_join_sync_complete = function() return sync_complete end
+    Application.make_hash = function() return "context" end
+    GameSession = {
+        game_object_field = function(_, id, key) return fields[id][key] end,
+        has_game_object_field = function(_, id, key) return fields[id][key] ~= nil end,
+        game_object_exists = function(_, id) return fields[id] ~= nil end,
+    }
+    NetworkLookup.force_field_unit_names = {
+        "content/characters/player/human/attachments_combat/psyker_shield/shield_sphere_functional",
+        "content/characters/player/human/attachments_combat/psyker_shield/shield_wall_functional",
+        "expedition_shield",
+    }
+    NetworkLookup.action_handler_component_names = {"weapon_action"}
+    local events, count = rows.PlayerAbilities, #rows.PlayerAbilities
+    local equipped = {}
+    local husk = {ability_enabled = function() return false end, equipped_abilities = function() return equipped end}
+    local function update() CLASS.PlayerHuskAbilityExtension.update(husk, owner, 0, now) end
+    local function attempt(template, action, start)
+        weapon.template_name, weapon.current_action_name, weapon.start_t = template, action, start
+        update()
+        count = count + 1
+        assert(#events == count and events[count].event_kind == "deployment_attempt")
+    end
+    local function spawn(id, template_id, name_id, owner_id, remaining)
+        local object = unit(id, false, 1)
+        fields[id] = {unit_template = template_id, unit_name_id = name_id, owner_unit_id = owner_id,
+            remaining_duration = remaining, max_duration = 5}
+        CLASS.UnitSpawnerManager._add_network_unit({
+            _unit_template_network_lookup = {"psyker_force_field", "broker_stimm_field_crate_deployable", "cryptic_personal_force_field"},
+        }, object, id, true)
+        return object
+    end
+    local function confirmed(template, source, ability_type)
+        count = count + 1
+        local row = events[count]
+        assert(#events == count and row.event_kind == "deployment_confirmed" and row.ability_name == template
+            and row.capture_source == source and row.player_unit_uuid == uuid(owner)
+            and row.ability_type == ability_type and row.charge_delta == nil)
+    end
+    update() -- Already-active placement on join is not a new attempt.
+    spawn(32, 1, 1, owner.id)
+    assert(#events == count)
+    attempt("psyker_force_field_dome", "action_instant_place_force_field", now - 0.1)
+    spawn(43, 1, 1, owner.id) -- A matching action cannot override the join gate.
+    sync_complete = true
+    spawn(33, 1, 3, owner.id)
+    spawn(34, 1, 1, replier.id)
+    assert(#events == count)
+    spawn(35, 1, 1, owner.id)
+    assert(#events == count) -- Wait for the snapshot even in action-first order.
+    now = now + 0.3
+    update()
+    confirmed("psyker_force_field_dome", "husk_deployable_spawn", "combat_ability")
+    spawn(36, 1, 1, owner.id)
+    now = now + 0.3
+    update()
+    assert(#events == count) -- An attempt can confirm only one spawn.
+
+    attempt("psyker_force_field", "action_instant_place_force_field", now - 0.1)
+    now = now + 0.1
+    spawn(37, 1, 2, owner.id) -- The older attempt is still within matching range.
+    local wall_start, wall_spawn_time = now - 0.02, now
+    now = now + 0.02
+    attempt("psyker_force_field", "action_instant_place_force_field", wall_start)
+    now = now + 0.3
+    update()
+    confirmed("psyker_force_field", "husk_deployable_spawn", "combat_ability")
+    assert(events[count].action_start_time == wall_start and events[count].time == wall_spawn_time)
+
+    attempt("psyker_force_field", "action_place_force_field", now - 0.05)
+    now = now + 2
+    spawn(47, 1, 2, owner.id)
+    now = now + 0.3
+    update()
+    assert(#events == count) -- A stale attempt cannot confirm a later spawn.
+    attempt("broker_stimm_field", "action_release", 4)
+    spawn(38, 2, nil, owner.id)
+    confirmed("broker_stimm_field", "husk_deployable_spawn", "combat_ability")
+
+    local deployable = unit(39, false, 1)
+    fields[39] = {unit_name_id = 1}
+    local prepared = {unit = deployable, peer_id = "ally", local_player_id = 1,
+        action_component_name = "weapon_action", action_context_id = 90}
+    local predicted = {_prepared_units = {context = {prepared}}}
+    local function consume()
+        CLASS.PredictedUnitSpawnerSystem.rpc_predicted_unit_consumed(predicted, 7, "ally", 1, 1, 90)
+    end
+    consume() -- Only a replay, with no matching action.
+    inventory.wielded_slot = "slot_grenade_ability"
+    attempt("dauntless_banner", "action_place", 5)
+    consume() -- Old unit cannot confirm the new attempt.
+    assert(#events == count)
+    prepared.unit = unit(40, false, 1)
+    fields[40] = {unit_name_id = 1}
+    consume()
+    confirmed("dauntless_banner", "husk_predicted_consumption", "grenade_ability")
+    consume()
+    assert(#events == count)
+    attempt("dauntless_area_buff_drone", "action_place", 6)
+    prepared.unit = unit(41, false, 1)
+    fields[41] = {unit_name_id = 2}
+    consume()
+    confirmed("dauntless_area_buff_drone", "husk_predicted_consumption", "grenade_ability")
+
+    inventory.wielded_slot = "slot_combat_ability"
+    attempt("adamant_area_buff_drone", "action_instant_release_drone", 7)
+    local projectile = unit(42, false, 1)
+    fields[42] = {owner_unit_id = owner.id}
+    local extension = {_projectile_template = {name = "area_buff_drone"}, _game_session = true, _game_object_id = 42}
+    local switch = CLASS.ProjectileHuskLocomotionExtension._switch_locomotion_state
+    switch(extension, "sleep", projectile)
+    assert(#events == count)
+    switch(extension, "true_flight", projectile)
+    confirmed("adamant_area_buff_drone", "husk_projectile_launch", "combat_ability")
+    switch(extension, "deployed", projectile)
+    assert(#events == count)
+
+    local function action(template, name, start)
+        weapon.template_name, weapon.current_action_name, weapon.start_t = template, name, start
+        update()
+    end
+    local function expect_release(name, source)
+        count = count + 1
+        local row = events[count]
+        assert(#events == count and row.event_kind == "release" and row.ability_name == name
+            and row.capture_source == source and row.ability_type == "grenade_ability")
+    end
+    action("ordinary_weapon", "grenade_ability_zealot_throwing_knives", 8)
+    assert(#events == count) -- Wrong loadout, even with a matching action.
+    for i, shortcut in ipairs({
+        {"zealot_throwing_knives", "grenade_ability_zealot_throwing_knives"},
+        {"broker_flash_grenade", "grenade_ability_quick_flash_grenade"},
+        {"broker_flash_grenade_improved", "grenade_ability_quick_flash_grenade"},
+    }) do
+        equipped.grenade_ability = {name = shortcut[1]}
+        inventory.wielded_slot = "slot_primary"
+        action("ordinary_weapon", shortcut[2], 8 + i)
+        update()
+        expect_release(shortcut[1], "husk_weapon_shortcut")
+    end
+    inventory.wielded_slot = "slot_grenade_ability"
+    equipped.grenade_ability = {name = "broker_missile_launcher"}
+    action("missile_launcher", "action_shoot_hip_blast", 12)
+    assert(#events == count)
+    action("missile_launcher", "action_shoot_hip", 13)
+    expect_release("missile_launcher", "husk_weapon_action")
+    equipped.grenade_ability = {name = "psyker_throwing_knives"}
+    for i, name in ipairs({"action_rapid_right", "action_rapid_left", "action_rapid_zoomed"}) do
+        action("psyker_throwing_knives", name, 13 + i)
+        expect_release("psyker_throwing_knives", "husk_weapon_action")
+    end
+
+    NetworkLookup.assist_type_lookup = {"syringe_dauntless", "other"}
+    equipped.grenade_ability = {name = "dauntless_syringe"}
+    action("dauntless_syringe", "action_use_syringe", 17)
+    count = count + 1
+    assert(#events == count and events[count].event_kind == "injection_attempt")
+    local assist = CLASS.PlayerManager.rpc_player_assisted_team
+    assist(Managers.player, 7, "ally", 1, "recipient", 1, 2)
+    assert(#events == count)
+    assist(Managers.player, 7, "ally", 1, "recipient", 1, 1)
+    count = count + 1
+    assert(#events == count and events[count].event_kind == "injection_confirmed"
+        and events[count].ability_type == "grenade_ability")
+    assist(Managers.player, 7, "ally", 1, "another_recipient", 1, 1)
+    assert(#events == count)
+
+    equipped.grenade_ability = {name = "cryptic_force_field"}
+    update()
+    spawn(44, 3, nil, owner.id, 2)
+    assert(#events == count)
+    spawn(45, 3, nil, owner.id, 4.9)
+    confirmed("cryptic_force_field", "husk_personal_shield_spawn", "grenade_ability")
+
+    equipped.grenade_ability = {name = "cryptic_servo_skull_order"}
+    update()
+    local skull = unit(46, false, 1)
+    local skull_states = require("scripts/settings/companion/companion_servo_skull_settings").STATES
+    fields[46] = {state = skull_states.flamethrower}
+    local skull_extension = {_owner_unit = owner, _game_session = true, _game_object_id = 46}
+    local observe_skull = CLASS.FlyingCompanionHuskMovementExtension.post_update
+    observe_skull(skull_extension, skull) -- Already-active snapshot is a baseline.
+    fields[46].state = skull_states.following
+    observe_skull(skull_extension, skull)
+    assert(#events == count)
+    fields[46].state = skull_states.flamethrower
+    observe_skull(skull_extension, skull)
+    fields[46].state = skull_states.flamethrower_shooting
+    observe_skull(skull_extension, skull)
+    count = count + 1
+    assert(#events == count and events[count].action_name == "flamethrower")
+    fields[46].state = skull_states.following
+    observe_skull(skull_extension, skull)
+    fields[46].state = skull_states.inject_ally
+    observe_skull(skull_extension, skull)
+    count = count + 1
+    assert(#events == count and events[count].action_name == "inject_ally")
+
+    equipped.grenade_ability = {name = "cryptic_servo_skull_order_base"}
+    update()
+    Managers.state.player_unit_spawn = {owner = function(_, value)
+        if value == skull then return {player_unit = owner} end
+    end}
+    NetworkLookup.effect_templates = setmetatable({"companion_servo_skull_empowered_effect"}, {
+        __index = function(_, id) error("unknown effect template: " .. tostring(id)) end,
+    })
+    local fx = CLASS.FxSystem
+    local errors_before = #mod.errors
+    fx.rpc_start_template_effect({}, 7, 1, 100, skull.id)
+    assert(#events == count and #mod.errors == errors_before)
+    sync_complete = false
+    fx.rpc_start_template_effect({}, 7, 1, 1, skull.id)
+    sync_complete = true
+    fx.rpc_start_template_effect({}, 7, 1, 1, skull.id)
+    assert(#events == count)
+    fx.rpc_stop_template_effect({}, 7, 1, false)
+    fx.rpc_start_template_effect({}, 7, 1, 1, skull.id)
+    fx.rpc_start_template_effect({}, 7, 1, 1, skull.id)
+    count = count + 1
+    assert(#events == count and events[count].ability_name == "cryptic_servo_skull_order_base"
+        and events[count].capture_source == "husk_servo_skull_empowered")
+
+    ScriptUnit, GameSession = original_script_unit, original_session
+    Managers.time.time, Managers.player.player, Application.make_hash = original_time, original_player, original_hash
+    Managers.state.game_session, unit_spawner.game_object_id = original_game_session, original_game_id
+    unit_spawner.is_hot_join_sync_complete = original_sync_complete
+    Managers.state.player_unit_spawn = original_player_spawn
 end)
 
 check("timed mood host and receiver", function()

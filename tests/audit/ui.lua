@@ -6,6 +6,11 @@ local mod, Promise = fixture.mod, fixture.Promise
 local disk = fixture.install_save_system()
 mod.settings.date_format = '%Y-%m-%d'
 package.loaded['scripts/utilities/items'] = {trait_description = function() return 'perk' end, display_name = function() return 'trait' end}
+local frag_ability = {name = 'veteran_frag_grenade', usage_cost_type = 'charges'}
+package.loaded['scripts/settings/ability/player_abilities/player_abilities'] = {veteran_frag_grenade = frag_ability}
+package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {
+    veteran = {frag = {display_name = 'Frag Grenade', player_ability = {ability = frag_ability}}},
+}
 mod.utilities = {get_gameplay_time = function() return 0 end}
 Managers.connection = {session_id = function() return 'local' end}
 Managers.state = {}
@@ -431,6 +436,10 @@ do
     local tagging = pdi.report_manager.get_report_template('mloc_player_tagging_report')
     tagging.id, tagging.template_name, tagging.name = 'tagging-targets', tagging.name, 'Tagging'
     pdi.report_manager.get_user_reports()[tagging.id] = tagging
+    local preview = pdi.report_manager.get_report_template('mloc_player_abilities_report')
+    preview.id, preview.template_name, preview.name = 'player-abilities', preview.name, 'Player abilities report'
+    pdi.report_manager.get_user_reports()[preview.id] = preview
+    assert(#preview.values == 2 and preview.values[2].field_name == 'legacy_ability_events')
     save.update_index(function(draft)
         for _, id in ipairs({'buff-legacy', 'buff-measured'}) do
             draft.sessions[id] = header(id)
@@ -446,7 +455,28 @@ do
         {player_unit_uuid = 'unit', attack_type = 'ranged', block_broken = false},
         {player_unit_uuid = 'unit', attack_type = 'melee', block_broken = true},
     }
-    measured.datasources.PlayerProfiles.teammate = {character_id = 'alex', name = 'Alex'}
+    measured.datasources.PlayerProfiles.teammate = {
+        character_id = 'alex', name = 'Alex', archetype = {archetype_icon_large = 'icon'},
+    }
+    measured.datasources.PlayerProfiles.quiet = {
+        character_id = 'quiet', name = 'Quiet', archetype = {archetype_icon_large = 'icon'},
+    }
+    measured.datasources.PlayerAbilityCoverage = {
+        {player_unit_uuid = 'unit', ability_type = 'grenade_ability', equipped_ability = 'veteran_frag_grenade',
+            detector_template = 'veteran_frag_grenade', detector_supported = true, time = 1},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', equipped_ability = 'adamant_whistle',
+            detector_supported = false, time = 1},
+        {player_unit_uuid = 'quiet', ability_type = 'grenade_ability', equipped_ability = 'veteran_frag_grenade',
+            detector_template = 'frag_grenade', detector_supported = true, time = 1},
+    }
+    measured.datasources.PlayerAbilities = {
+        {player_unit_uuid = 'unit', event_kind = 'native_use', ability_type = 'grenade_ability',
+            ability_name = 'veteran_frag_grenade', action_name = 'action_throw_grenade',
+            charges_spent = 0, capture_source = 'native_ability_use', time = 2},
+        {player_unit_uuid = 'unit', event_kind = 'native_use', ability_type = 'grenade_ability',
+            ability_name = 'veteran_frag_grenade', action_name = 'action_underhand_throw_grenade',
+            charges_spent = 2, capture_source = 'native_ability_use', time = 3},
+    }
     measured.datasources.InteracteeSystem = {
         {interaction_type = 'revive', interactor_unit_uuid = 'unit', interactee_unit_uuid = 'teammate',
             event = 'interaction_stopped', result = 'success'},
@@ -637,6 +667,34 @@ do
     end
     assert(visible_labels() == 'Tags placed,Replies received,Position pings,Unresolved targets')
 
+    mod.settings.auto_expand_report = 'disabled'
+    engine.click(preview.id)
+    report_view:update(0, 0)
+    pump()
+    assert(row_order() == 'ability_type,ability_name,use_variant')
+    local preview_headings = visible_labels()
+    local preview_drawn = engine.draw(report_view)
+    assert(preview_headings == 'Observed uses',
+        preview_headings .. ': ' .. tostring(preview_drawn.error_message and preview_drawn.error_message.content.text))
+    rows, values = engine.grid('rows_grid')._widgets, engine.grid('values_grid')._widgets
+    assert(cell(values[1], 1) == '—' and cell(values[1], 2) == '0' and cell(values[1], 3) == '2')
+    engine.click(rows[1])
+    local function visible_row(name)
+        engine.draw(report_view)
+        for i, widget in ipairs(rows) do
+            if label(widget) == name and engine.drawn[widget] then return widget, values[i] end
+        end
+    end
+    local blitz = visible_row(dictionary.mloc_blitz_ability.en)
+    engine.click(assert(blitz))
+    local frag, frag_values = visible_row('Frag Grenade')
+    assert(frag and cell(frag_values, 2) == '0' and cell(frag_values, 3) == '2')
+    engine.click(frag)
+    local _, overhand = visible_row('Overhand')
+    local _, underhand = visible_row('Underhand')
+    assert(overhand and underhand and cell(overhand, 3) == '1' and cell(underhand, 3) == '1')
+
+    mod.settings.auto_expand_report = nil
     pdi.lookup_manager = original_lookups
     engine.click(stock.id)
     report_view:update(0, 0)

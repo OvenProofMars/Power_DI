@@ -44,6 +44,13 @@ end
 table.tostring = tostring
 require("scripts/foundation/utilities/callback")
 math.round = function(value) return math.floor(value + 0.5) end
+math.degrees_to_radians = math.rad
+Vector3Box = function(x, y, z) return {x, y, z} end
+function table.index_lookup_table(...)
+    local lookup = {...}
+    for i, key in ipairs(lookup) do lookup[key] = i end
+    return lookup
+end
 
 require("scripts/foundation/utilities/class")
 require("scripts/foundation/utilities/settings")
@@ -76,6 +83,8 @@ function fixture.install_enums()
     end
     function table.enum(...) return table.enum_from_array({...}) end
 end
+
+fixture.install_enums()
 
 function fixture.install_damage_category_registries(overrides)
     upairs = pairs

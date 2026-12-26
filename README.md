@@ -78,11 +78,14 @@ The following report templates are available by default:
 
 Most reports describe what the local game process observed, not a complete server-side record. See [Darktide role scopes and capture coverage](docs/darktide-role-scopes.md) for client, self-host, and dedicated-server behavior.
 
+**Player abilities** groups observed uses by ability slot and name. Expand an ability to see recorded variants such as overhand and underhand throws. **0 observed uses** means the equipped ability was supported but no use was seen; **—** means the value is unavailable. Optional **Charges spent** comes from native use events, not from teammate counter drops. Older recordings without use diagnostics show legacy observations separately.
+
 ## Dataset templates
 The following dataset templates are available by default:
 * Attack reports
 * Blocked attacks
 * Player abilities
+* Observed player abilities
 * Player buffs
 * Player interactions
 * Player status

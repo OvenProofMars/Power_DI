@@ -1,6 +1,7 @@
 local ItemUtils = require("scripts/utilities/items")
 local mod = get_mod("Power_DI")
 local new_attack_hp_estimate = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\attack_hp_estimate]])
+local player_ability_preview = mod:io_dofile([[Power_DI\scripts\mods\Power_DI\modules\player_ability_preview]])
 
 local dataset_templates
 
@@ -887,6 +888,28 @@ dataset_templates = {
             event_type = "string",
             time = "number",
         }
+    },
+    player_ability_preview = {
+        name = "mloc_dataset_player_ability_preview",
+        dataset_function = player_ability_preview,
+        uses_game_build = true,
+        required_datasources = {"PlayerAbilities", "PlayerAbilityCoverage", "PlayerProfiles"},
+        legend = {
+            player = "player",
+            player_name = "string",
+            ability_type = "string",
+            ability_name = "string",
+            ability_label = "string",
+            use_variant = "string",
+            observed_uses = "number",
+            charges_spent = "number",
+            legacy_ability_events = "number",
+            capture_source = "string",
+            evidence_kind = "string",
+            action_name = "string",
+            detector_template = "string",
+            time = "number",
+        },
     },
     player_buffs = {
         name = "mloc_dataset_player_buffs",

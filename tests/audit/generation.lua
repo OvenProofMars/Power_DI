@@ -5,6 +5,10 @@ fixture.parse('modules/coroutine_manager.lua', 'modules/utilities.lua', 'modules
 fixture.set_query_step_ms(1)
 fixture.install_capture_receivers()
 Managers = {state = {}}
+package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {}
+package.loaded['scripts/settings/ability/player_abilities/player_abilities'] = {
+    fixture_charge = {name = 'fixture_charge', usage_cost_type = 'charges'},
+}
 package.loaded['scripts/utilities/items'] = {
     trait_description = function(definition) return definition.fixture_display or 'perk' end,
     display_name = function() return 'trait' end,
@@ -402,6 +406,8 @@ package.loaded['scripts/settings/buff/buff_templates'] = {
 }
 package.loaded['scripts/settings/ability/archetype_talents/archetype_talents'] = {
     fixture_archetype = {
+        fixture_ability = {display_name = 'loc_fixture_ability', player_ability = {
+            ability = package.loaded['scripts/settings/ability/player_abilities/player_abilities'].fixture_charge}},
         fixture_talent = {buff_template_name = 'known_buff', display_name = 'joined talent'},
         toughness = {passive = {buff_template_name = 'player_toughness_node_buff_medium_4'}},
         damage_aura = {coherency = {buff_template_name = 'aura', is_aura = true}},
@@ -839,6 +845,123 @@ local function stock_report(name, id)
     local template = reports.get_report_template(name)
     template.id = id
     return template
+end
+
+do
+    local archive = session('ability-preview')
+    archive.datasources.PlayerProfiles = {
+        local_player = {name = 'Local', character_id = 'local'},
+        teammate = {name = 'Teammate', character_id = 'team'},
+        old = {name = 'Old', character_id = 'old'},
+        unavailable = {name = 'Unavailable', character_id = 'unavailable'},
+        zero = {name = 'Zero', character_id = 'zero'},
+    }
+    archive.datasources.PlayerAbilityCoverage = {
+        {player_unit_uuid = 'zero', ability_type = 'combat_ability', time = 0,
+            equipped_ability = 'fixture_charge', detector_template = 'fixture_charge',
+            detector_supported = true, capture_source = 'native_ability_use'},
+        {player_unit_uuid = 'local_player', ability_type = 'combat_ability', time = 0,
+            equipped_ability = 'fixture_charge', detector_template = 'fixture_charge',
+            detector_supported = true, capture_source = 'native_ability_use'},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', time = 1,
+            equipped_ability = 'veteran_frag_grenade', detector_template = 'frag_grenade',
+            detector_supported = true, capture_source = 'husk_weapon_action'},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', time = 10,
+            equipped_ability = 'veteran_krak_grenade', detector_template = 'krak_grenade',
+            detector_supported = true, capture_source = 'husk_weapon_action'},
+        {player_unit_uuid = 'unavailable', ability_type = 'combat_ability', time = 0,
+            equipped_ability = 'fixture_unsupported', detector_supported = false},
+        {player_unit_uuid = 'unavailable', ability_type = 'grenade_ability', time = 0,
+            equipped_ability = 'dauntless_dummy_ability_resource_pool', detector_supported = false},
+    }
+    archive.datasources.PlayerAbilities = {
+        {player_unit_uuid = 'local_player', ability_type = 'combat_ability', ability_name = 'fixture_charge',
+            event_kind = 'native_use', charges_spent = 2, time = 2, capture_source = 'native_ability_use'},
+        {player_unit_uuid = 'local_player', ability_type = 'combat_ability', charge_delta = -2, time = 2},
+        {player_unit_uuid = 'local_player', ability_type = 'grenade_ability', ability_name = 'psyker_smite',
+            event_kind = 'native_use', time = 3, capture_source = 'native_weapon_action'},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', ability_name = 'frag_grenade',
+            event_kind = 'release', action_name = 'action_underhand_throw_grenade', time = 4},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', ability_name = 'frag_grenade',
+            event_kind = 'release', time = 11},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', ability_name = 'krak_grenade',
+            event_kind = 'release', action_name = 'action_throw_grenade', time = 12},
+        {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', ability_name = 'krak_grenade',
+            event_kind = 'deployment_attempt', time = 13},
+        {player_unit_uuid = 'old', ability_type = 'grenade_ability', ability_name = 'psyker_throwing_knives',
+            event_kind = 'release', action_name = 'action_rapid_zoomed'},
+        {player_unit_uuid = 'old', ability_type = 'grenade_ability', charge_delta = -1},
+        {player_unit_uuid = 'old', ability_type = 'grenade_ability', ability_name = 'psyker_throwing_knives',
+            event_kind = 'injection_attempt'},
+        {player_unit_uuid = 'unavailable', ability_type = 'combat_ability', ability_name = 'fixture_unsupported',
+            event_kind = 'native_use', charges_spent = 1, time = 1},
+    }
+    sources.add_datasources(archive)
+    local template = datasets.registered_datasets[builtins.player_ability_preview.name]
+    local result = fixture.observe(datasets.generate_dataset(archive, template, false)); pump(result)
+    assert(not result.error)
+    local rows = result.value[1]
+    local seeds, uses, use_count = {}, {}, {}
+    for _, value in ipairs(rows) do
+        assert(value.ability_name ~= 'dauntless_dummy_ability_resource_pool')
+        if value.evidence_kind == 'coverage' then
+            seeds[value.ability_name] = value
+            assert(value.use_variant == nil)
+        elseif value.observed_uses == 1 or value.legacy_ability_events == 1 then
+            uses[value.ability_name] = value
+            use_count[value.ability_name] = (use_count[value.ability_name] or 0) + 1
+        end
+    end
+    assert(seeds.fixture_charge.ability_label == 'loc_fixture_ability'
+        and seeds.fixture_charge.observed_uses == 0 and seeds.fixture_charge.charges_spent == 0)
+    assert(seeds.fixture_unsupported == nil)
+    assert(uses.fixture_unsupported.observed_uses == 1 and uses.fixture_unsupported.charges_spent == 1)
+    assert(use_count.veteran_frag_grenade == 1 and use_count.veteran_krak_grenade == 1
+        and uses.veteran_frag_grenade.use_variant == 'mloc_ability_variant_underhand'
+        and uses.veteran_krak_grenade.use_variant == 'mloc_ability_variant_overhand')
+    assert(uses.psyker_throwing_knives.legacy_ability_events == 1
+        and uses.psyker_throwing_knives.observed_uses == nil
+        and uses.psyker_throwing_knives.use_variant == 'mloc_ability_variant_zoomed')
+    local pivot = {
+        id = 'ability-preview-audit', dataset_name = template.name, report_type = 'pivot_table',
+        columns = {'player'}, rows = {'ability_name'}, filters = {'player ~ nil'},
+        values = {
+            {field_name = 'observed_uses', type = 'sum', label = 'Uses', visible = true, format = 'number'},
+            {field_name = 'charges_spent', type = 'sum', label = 'Charges', visible = true, format = 'number'},
+            {field_name = 'legacy_ability_events', type = 'sum', label = 'Legacy', visible = true, format = 'number'},
+        },
+    }
+    local generated = fixture.observe(reports.generate_report(archive, pivot, false)); pump(generated)
+    assert(not generated.error)
+    local groups = generated.value[1].data.child_rows
+    local local_values = groups.fixture_charge.child_columns['local'].values
+    assert(local_values[1] == '1' and local_values[2] == '2' and local_values[3] == '—')
+    local totals = generated.value[1].data.child_columns['local'].values
+    assert(totals[1] == '2' and totals[2] == '—')
+    local zero_values = groups.fixture_charge.child_columns.zero.values
+    assert(zero_values[1] == '0' and zero_values[2] == '0' and zero_values[3] == '—')
+    local captured_cost = groups.fixture_unsupported.child_columns.unavailable.values
+    assert(captured_cost[1] == '1' and captured_cost[2] == '1')
+    local teammate_values = groups.veteran_frag_grenade.child_columns.team.values
+    assert(teammate_values[1] == '1' and teammate_values[2] == '—' and teammate_values[3] == '—')
+    local old_values = groups.psyker_throwing_knives.child_columns.old.values
+    assert(old_values[1] == '—' and old_values[2] == '—' and old_values[3] == '1')
+end
+
+do
+    local archive = session('ability-preview-legacy')
+    archive.datasources.PlayerProfiles = {p = {name = 'Old teammate', character_id = 'old'}}
+    archive.datasources.PlayerAbilities = {
+        {player_unit_uuid = 'p', ability_type = 'grenade_ability', charge_delta = -2, time = 3},
+        {player_unit_uuid = 'p', ability_type = 'grenade_ability', charge_delta = -1, time = 4},
+        {player_unit_uuid = 'p', ability_type = 'grenade_ability', charge_delta = 1, time = 5},
+    }
+    local template = stock_report('mloc_player_abilities_report', 'legacy-ability-observations')
+    local generated = fixture.observe(reports.generate_report(archive, template, false)); pump(generated)
+    assert(not generated.error)
+    local report = generated.value[1]
+    assert(#report.values_as_rows == 1 and report.values_as_rows[1].name == 'mloc_ability_legacy_events'
+        and report.values_as_rows[1].values[1] == '2')
 end
 
 local function legacy_buff_report(id)
@@ -1759,7 +1882,12 @@ do
         return old('mloc_attack_report', 'mloc_dataset_attack_reports', filter or legacy_attack, values)
     end
     local function ability(label)
-        return old('mloc_player_abilities_report', 'mloc_dataset_player_abilities', 'event_type = "'..label..'" and player ~ nil')
+        local report = old('mloc_player_abilities_report', 'mloc_dataset_player_abilities',
+            label and ('event_type = "' .. label .. '" and player ~ nil')
+                or 'arg1.event_type = "mloc_ability_charge_used" and arg1.player ~ nil',
+            {measure('player', 'count', 'Player abilities', true, 'number')})
+        report.report_type, report.columns, report.rows = 'pivot_table', {'player'}, {'ability_type'}
+        return report
     end
     local old_values = {
         measure('health_damage', 'sum', 'Damage', true, 'number'),
@@ -1941,6 +2069,7 @@ do
     saved.slots_custom.filters[2] = 'true'
     local experimental = stock_report('mloc_player_abilities_report', 'experimental-abilities')
     experimental.template_name, experimental.name = experimental.name, 'Abilities'
+    experimental.dataset_name = 'mloc_dataset_player_abilities'
     experimental.rows = {'ability_type', 'ability_name'}
     experimental.filters = {'arg1.player ~ nil and (arg1.observed_casts ~ nil or arg1.observed_charge_drops ~ nil or arg1.legacy_ability_events ~ nil)'}
     experimental.values = {}
@@ -1950,9 +2079,30 @@ do
     end
     saved.experimental, saved.custom_experimental = experimental, utilities.safe_clone(experimental)
     saved.custom_experimental.values[1].visible = false
+    local saved_preview = stock_report('mloc_player_abilities_report', 'saved-preview')
+    saved_preview.template_name, saved_preview.name = 'mloc_player_abilities_preview', 'Player Abilities (Preview)'
+    table.insert(saved_preview.values, 2, measure('charges_spent', 'sum', 'mloc_ability_charges_spent', false, 'number'))
+    local existing_abilities = utilities.safe_clone(saved_preview)
+    existing_abilities.id, existing_abilities.template_name = 'existing-abilities', 'mloc_player_abilities_report'
+    saved[existing_abilities.id] = existing_abilities
+    saved[saved_preview.id] = saved_preview
+    local edited_preview = utilities.safe_clone(saved_preview)
+    edited_preview.id, edited_preview.name = 'edited-preview', 'My abilities'
+    edited_preview.values[2].visible = true
+    saved[edited_preview.id] = edited_preview
+    saved.abilities_default = ability()
+    saved.abilities_default.name = 'Player abilities report'
+    saved.abilities_custom = utilities.safe_clone(saved.abilities_default)
+    saved.abilities_custom.filters[2] = 'true'
     reports.register_report({name = builtin.name, filters = {'false'}})
     assert(reports.get_user_reports() == saved and saves == 1)
     reports.register_report(builtin)
+    assert(not saved[saved_preview.id] and not reports.get_report_template('mloc_player_abilities_preview'))
+    assert(edited_preview.template_name == 'mloc_player_abilities_report' and edited_preview.name == 'My abilities'
+        and edited_preview.values[2].visible)
+    assert(saved.abilities_custom.dataset_name == 'mloc_dataset_player_abilities'
+        and saved.abilities_custom.values[1].type == 'count')
+    assert(saved.experimental and reports.get_report_template('mloc_player_abilities_report'))
     assert(saved.attack.id == 'attack' and saved.attack.name == 'My renamed report'
         and table.concat(saved.attack.rows, ',') == 'defender_type,damage_category'
         and saved.attack.values[1].field_name == 'estimated_health_damage' and saved.attack.stock_hp_loss_migration == 1
@@ -1999,12 +2149,12 @@ do
         and saved.slots.values[2].field_name == 'observed_slot_seconds')
     assert(saved.slots_custom.rows[2] == 'event' and saved.slots_custom.values[1].type == 'count')
     local ability_template = stock_report('mloc_player_abilities_report', 'charges')
-    assert(saved.experimental.name == 'Abilities' and #saved.experimental.rows == 1
+    assert(saved.experimental.name == 'Abilities' and #saved.experimental.rows == 3
         and saved.experimental.filters[1] == ability_template.filters[1]
-        and saved.experimental.values[1].type == 'count')
+        and saved.experimental.values[1].field_name == 'observed_uses')
     assert(saved.custom_experimental.rows[2] == 'ability_name' and not saved.custom_experimental.values[1].visible)
     for _, key in ipairs({'en', 'cn', 'tw'}) do
-        assert(saved[key].filters[1] == ability_template.filters[1] and saved[key].stock_filter_migration == 1)
+        assert(saved[key].filters[1] == ability_template.filters[1] and saved[key].dataset_name == ability_template.dataset_name)
     end
     for i, label in ipairs({'Blocked attacks', '格挡攻击', '格擋攻擊', 'mloc_blocked_attacks'}) do
         local entry = saved['block_' .. i]
@@ -2059,8 +2209,14 @@ do
     pdi.report_manager = reopened
     reopened.init(pdi)
     assert(reopened.get_user_reports() == saved and saves == 1)
+    assert(not saved[saved_preview.id] and edited_preview.values[2].visible)
     pdi.report_manager, pdi.save_manager = reports, original_save_manager
 
+    assert(saved.abilities_default.dataset_name == ability_template.dataset_name
+        and saved.abilities_default.values[2].field_name == 'legacy_ability_events')
+    assert(existing_abilities.values[2].field_name == 'legacy_ability_events' and #existing_abilities.values == 2)
+    ability_template = ability()
+    ability_template.id = 'charges'
     local archive = damage_archive('charges', {})
     archive.datasources.PlayerAbilities = {
         {player_unit_uuid = 'p', charge_delta = -2, ability_type = 'combat_ability'},

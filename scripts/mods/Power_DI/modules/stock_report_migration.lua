@@ -43,8 +43,6 @@ local legacy = {
         predicate = 'attacker_type = "%s" and damage > 0 and attacker_player ~ nil and defender_type ~ nil'},
     mloc_defense_report = {key = "player_defense_report", label = "player", values = defense_values,
         predicate = 'defender_type = "%s" and damage>0 and attacker_class ~ nil and defender_player ~ nil'},
-    mloc_player_abilities_report = {key = "player_abilities_report", label = "charge",
-        predicate = 'event_type = "%s" and player ~ nil'},
 }
 
 local function stock_values(values, expected, dictionary)
@@ -206,8 +204,90 @@ local function matches_stock_filter(report, builtin, expected)
         and type(filters) == "table" and table.size(filters) == 1 and filters[1] == expected
 end
 
+local legacy_abilities = {
+    name = "mloc_player_abilities_report", dataset_name = "mloc_dataset_player_abilities", report_type = "pivot_table",
+}
+local previous_ability_values = {
+    {field_name = "player", type = "count", label_key = "uses", visible = true, format = "number"},
+}
+local previous_ability_predicate = 'arg1.event_type = "mloc_ability_charge_used" and arg1.player ~ nil'
+local ability_labels = {"Player abilities", "玩家技能", "mloc_player_abilities"}
+local default_ability_titles = {
+    ["Player abilities report"] = true, ["玩家技能报告"] = true, ["玩家技能報告"] = true,
+    mloc_player_abilities_report = true,
+}
+local default_preview_titles = {
+    ["Player Abilities (Preview)"] = true, ["玩家技能（预览）"] = true, ["玩家技能（預覽）"] = true,
+    mloc_player_abilities_preview = true,
+}
+
+local function same_fields(actual, expected)
+    if type(actual) ~= "table" or table.size(actual) ~= #expected then return false end
+    for i, field in ipairs(expected) do
+        if actual[i] ~= field then return false end
+    end
+    return true
+end
+
+local function matches_old_abilities(report, builtin)
+    if matches_stock_filter(report, legacy_abilities, experimental_ability_filter)
+        and matches_experimental_ability_layout(report) then return true end
+    if not same_fields(report.columns, builtin.columns) or not same_fields(report.rows, {"ability_type"}) then return false end
+    local predicate = matches_stock_filter(report, legacy_abilities, previous_ability_predicate)
+    if not predicate then
+        for _, dictionary in ipairs(labels) do
+            if matches_stock_filter(report, legacy_abilities, ('event_type = "%s" and player ~ nil'):format(dictionary.charge)) then
+                predicate = true
+                break
+            end
+        end
+    end
+    if not predicate then return false end
+    for _, label in ipairs(ability_labels) do
+        if stock_values(report.values, previous_ability_values, {uses = label}) then return true end
+    end
+    return false
+end
+
+local function migrate_abilities(saved, builtin, clone)
+    local changed, has_default, redundant = false, false, {}
+    local previous_values = {builtin.values[1],
+        {field_name = "charges_spent", type = "sum", label = "mloc_ability_charges_spent", visible = false, format = "number"},
+        builtin.values[2]}
+    for id, report in pairs(saved) do
+        local was_preview = report.template_name == "mloc_player_abilities_preview" and report.dataset_name == builtin.dataset_name
+        if was_preview then report.template_name = builtin.name end
+        if matches_stock_filter(report, builtin, builtin.filters[1])
+            and same_fields(report.columns, builtin.columns) and same_fields(report.rows, builtin.rows)
+            and stock_values(report.values, previous_values) then
+            report.values = clone(builtin.values)
+            changed = true
+        end
+        if was_preview then
+            if default_preview_titles[report.name] then
+                report.name = mod:localize(builtin.name)
+                if matches_stock_filter(report, builtin, builtin.filters[1])
+                    and same_fields(report.columns, builtin.columns) and same_fields(report.rows, builtin.rows)
+                    and stock_values(report.values, builtin.values) then
+                    redundant[#redundant + 1] = id
+                end
+            end
+            changed = true
+        elseif matches_old_abilities(report, builtin) then
+            report.dataset_name = builtin.dataset_name
+            report.rows, report.values, report.filters = clone(builtin.rows), clone(builtin.values), clone(builtin.filters)
+            has_default = has_default or default_ability_titles[report.name]
+            changed = true
+        end
+    end
+    if has_default then
+        for _, id in ipairs(redundant) do saved[id] = nil end
+    end
+    return changed
+end
+
 return function(saved, builtins, clone)
-    local changed = false
+    local changed = migrate_abilities(saved, builtins.player_abilities_report, clone)
     local attack = builtins.player_attack_report
     local defense = builtins.player_defense_report
     local shots_blocked = builtins.player_shots_blocked_report
@@ -215,7 +295,6 @@ return function(saved, builtins, clone)
     local status = builtins.player_status_report
     local interactions = builtins.player_interactions_report
     local tagging = builtins.player_tagging_report
-    local abilities = builtins.player_abilities_report
     local suppression = builtins.player_suppression_report
     local slots = builtins.player_slots_report
     for _, report in pairs(saved) do
@@ -316,11 +395,6 @@ return function(saved, builtins, clone)
         end
         if matches_stock_filter(report, slots, "player ~ nil") and matches_old_slot_layout(report) then
             report.rows, report.values, report.filters = clone(slots.rows), clone(slots.values), clone(slots.filters)
-            changed = true
-        end
-        if matches_stock_filter(report, abilities, experimental_ability_filter)
-            and matches_experimental_ability_layout(report) then
-            report.rows, report.values, report.filters = clone(abilities.rows), clone(abilities.values), clone(abilities.filters)
             changed = true
         end
     end

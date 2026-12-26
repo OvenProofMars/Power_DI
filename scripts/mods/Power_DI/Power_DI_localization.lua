@@ -530,6 +530,11 @@ return {
 		["zh-cn"] = "玩家技能报告",
 		["zh-tw"] = "玩家技能報告",
 	},
+	mloc_dataset_player_ability_preview = {
+		en = "Observed player abilities",
+		["zh-cn"] = "观测到的玩家技能",
+		["zh-tw"] = "觀測到的玩家技能",
+	},
 	mloc_player_buffs_report = {
 		en = "Player buffs report",
 		["zh-cn"] = "玩家状态效果报告",
@@ -1017,6 +1022,86 @@ return {
 		["zh-cn"] = "玩家技能",
 		["zh-tw"] = "玩家技能",
 	},
+	mloc_ability_observed_uses = {
+		en = "Observed uses",
+		["zh-cn"] = "观测到的使用次数",
+		["zh-tw"] = "觀測到的使用次數",
+	},
+	mloc_ability_charges_spent = {
+		en = "Charges spent",
+		["zh-cn"] = "消耗的技能次数",
+		["zh-tw"] = "消耗的技能次數",
+	},
+	mloc_ability_legacy_events = {
+		en = "Legacy ability observations",
+		["zh-cn"] = "旧版技能观测记录",
+		["zh-tw"] = "舊版技能觀測記錄",
+	},
+	mloc_ability_unknown = {
+		en = "Ability unknown",
+		["zh-cn"] = "技能未知",
+		["zh-tw"] = "技能未知",
+	},
+	mloc_ability_variant_overhand = {
+		en = "Overhand",
+		["zh-cn"] = "高抛",
+		["zh-tw"] = "高拋",
+	},
+	mloc_ability_variant_underhand = {
+		en = "Underhand",
+		["zh-cn"] = "低抛",
+		["zh-tw"] = "低拋",
+	},
+	mloc_ability_variant_left = {
+		en = "Left",
+		["zh-cn"] = "左侧",
+		["zh-tw"] = "左側",
+	},
+	mloc_ability_variant_right = {
+		en = "Right",
+		["zh-cn"] = "右侧",
+		["zh-tw"] = "右側",
+	},
+	mloc_ability_variant_instant = {
+		en = "Instant",
+		["zh-cn"] = "瞬发",
+		["zh-tw"] = "瞬發",
+	},
+	mloc_ability_variant_charged = {
+		en = "Charged",
+		["zh-cn"] = "蓄力",
+		["zh-tw"] = "蓄力",
+	},
+	mloc_ability_variant_uncharged = {
+		en = "Uncharged",
+		["zh-cn"] = "未蓄力",
+		["zh-tw"] = "未蓄力",
+	},
+	mloc_ability_variant_aimed = {
+		en = "Aimed",
+		["zh-cn"] = "瞄准",
+		["zh-tw"] = "瞄準",
+	},
+	mloc_ability_variant_zoomed = {
+		en = "Zoomed",
+		["zh-cn"] = "放大瞄准",
+		["zh-tw"] = "放大瞄準",
+	},
+	mloc_ability_variant_flamethrower = {
+		en = "Flamethrower",
+		["zh-cn"] = "喷火",
+		["zh-tw"] = "噴火",
+	},
+	mloc_ability_variant_inject_ally = {
+		en = "Ally injection",
+		["zh-cn"] = "为队友注射",
+		["zh-tw"] = "為隊友注射",
+	},
+	mloc_ability_variant_unknown = {
+		en = "Variant unknown",
+		["zh-cn"] = "使用方式未知",
+		["zh-tw"] = "使用方式未知",
+	},
 	mloc_buff_events = {
 		en = "Buff events",
 		["zh-cn"] = "状态效果事件",
@@ -1403,6 +1488,16 @@ return {
 		en = "Ability type",
 		["zh-cn"] = "技能类型",
 		["zh-tw"] = "技能類型",
+	},
+	ability_name = {
+		en = "Ability",
+		["zh-cn"] = "技能",
+		["zh-tw"] = "技能",
+	},
+	use_variant = {
+		en = "Use variant",
+		["zh-cn"] = "使用方式",
+		["zh-tw"] = "使用方式",
 	},
 	charge_delta = {
 		en = "Charge delta",

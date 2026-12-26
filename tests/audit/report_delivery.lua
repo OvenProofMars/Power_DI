@@ -405,8 +405,8 @@ return function(t)
     local copied = new_from('audit_override', 'Untouched override copy')
     assert(copied.stock_filter_migration == 1 and #copied.filters == 2 and copied.filters[1] == 'amount < 0'
         and copied.filters[2] == 'true' and copied.filter_function_string == 'return select(1, ...).amount > 0')
-    local historical = 'event_type = "Charge used" and player ~ nil'
-    local manual = new_from('mloc_player_abilities_report', 'Intentional legacy filter', historical)
+    local historical = 'arg1.observed_uses > 0'
+    local manual = new_from('mloc_player_abilities_report', 'Intentional uses filter', historical)
     assert(manual.stock_filter_migration == 1 and manual.filters[1] == historical and manual.filter_function_string == nil)
     local mod = fixture.mod
     local original_localize = mod.localize

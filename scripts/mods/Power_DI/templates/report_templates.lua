@@ -200,20 +200,15 @@ report_templates = {
     },
     player_abilities_report = {
         name = "mloc_player_abilities_report",
-        dataset_name = "mloc_dataset_player_abilities",
+        dataset_name = "mloc_dataset_player_ability_preview",
         report_type = "pivot_table",
         columns = {"player"},
-        rows = {"ability_type"},
+        rows = {"ability_type", "ability_name", "use_variant"},
         values = {
-            {
-                field_name = "player",
-                type = "count",
-                label = mod:localize("mloc_player_abilities"),
-                visible = true,
-                format = "number"
-            },
+            {field_name = "observed_uses", type = "sum", label = "mloc_ability_observed_uses", visible = true, format = "number"},
+            {field_name = "legacy_ability_events", type = "sum", label = "mloc_ability_legacy_events", visible = true, format = "number"},
         },
-        filters = {'arg1.event_type = "mloc_ability_charge_used" and arg1.player ~ nil'},
+        filters = {"arg1.player ~ nil"},
     },
     player_buffs_report = stock_buff_report.uptime,
 }
