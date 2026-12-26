@@ -879,7 +879,13 @@ do
             event_kind = 'native_use', charges_spent = 2, time = 2, capture_source = 'native_ability_use'},
         {player_unit_uuid = 'local_player', ability_type = 'combat_ability', charge_delta = -2, time = 2},
         {player_unit_uuid = 'local_player', ability_type = 'grenade_ability', ability_name = 'psyker_smite',
-            event_kind = 'native_use', time = 3, capture_source = 'native_weapon_action'},
+            event_kind = 'native_use', time = 3, action_name = 'action_use_power', capture_source = 'native_weapon_action'},
+        {player_unit_uuid = 'local_player', ability_type = 'grenade_ability', ability_name = 'psyker_smite',
+            event_kind = 'native_use', time = 4, action_name = 'action_use_power',
+            previous_action_name = 'action_charge_target_sticky', capture_source = 'native_weapon_action'},
+        {player_unit_uuid = 'local_player', ability_type = 'grenade_ability', ability_name = 'psyker_smite',
+            event_kind = 'native_use', time = 5, action_name = 'action_use_power',
+            previous_action_name = 'action_charge_target_lock_on', capture_source = 'native_weapon_action'},
         {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', ability_name = 'frag_grenade',
             event_kind = 'release', action_name = 'action_underhand_throw_grenade', time = 4},
         {player_unit_uuid = 'teammate', ability_type = 'grenade_ability', ability_name = 'frag_grenade',
@@ -924,20 +930,25 @@ do
         and uses.psyker_throwing_knives.use_variant == 'mloc_ability_variant_zoomed')
     local pivot = {
         id = 'ability-preview-audit', dataset_name = template.name, report_type = 'pivot_table',
-        columns = {'player'}, rows = {'ability_name'}, filters = {'player ~ nil'},
+        columns = {'player'}, rows = {'ability_name', 'use_variant'}, filters = {'player ~ nil'},
         values = {
             {field_name = 'observed_uses', type = 'sum', label = 'Uses', visible = true, format = 'number'},
             {field_name = 'charges_spent', type = 'sum', label = 'Charges', visible = true, format = 'number'},
             {field_name = 'legacy_ability_events', type = 'sum', label = 'Legacy', visible = true, format = 'number'},
         },
     }
-    local generated = fixture.observe(reports.generate_report(archive, pivot, false)); pump(generated)
+    local generated = fixture.observe(reports.generate_report(archive, pivot, false)); pump(generated, 400)
     assert(not generated.error)
     local groups = generated.value[1].data.child_rows
     local local_values = groups.fixture_charge.child_columns['local'].values
     assert(local_values[1] == '1' and local_values[2] == '2' and local_values[3] == '—')
     local totals = generated.value[1].data.child_columns['local'].values
-    assert(totals[1] == '2' and totals[2] == '—')
+    assert(totals[1] == '4' and totals[2] == '—')
+    local burst = groups.psyker_smite
+    assert(burst.child_columns['local'].values[1] == '3')
+    for _, key in ipairs({'target_first', 'charge_first', 'unknown'}) do
+        assert(burst.child_rows['mloc_ability_variant_' .. key].child_columns['local'].values[1] == '1')
+    end
     local zero_values = groups.fixture_charge.child_columns.zero.values
     assert(zero_values[1] == '0' and zero_values[2] == '0' and zero_values[3] == '—')
     local captured_cost = groups.fixture_unsupported.child_columns.unavailable.values

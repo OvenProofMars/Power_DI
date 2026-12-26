@@ -907,6 +907,7 @@ dataset_templates = {
             capture_source = "string",
             evidence_kind = "string",
             action_name = "string",
+            previous_action_name = "string",
             detector_template = "string",
             time = "number",
         },

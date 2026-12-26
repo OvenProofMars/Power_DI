@@ -1097,6 +1097,16 @@ return {
 		["zh-cn"] = "为队友注射",
 		["zh-tw"] = "為隊友注射",
 	},
+	mloc_ability_variant_target_first = {
+		en = "Primary (target first)",
+		["zh-cn"] = "主要（先锁定）",
+		["zh-tw"] = "主要（先鎖定）",
+	},
+	mloc_ability_variant_charge_first = {
+		en = "Secondary (charge first)",
+		["zh-cn"] = "次要（先蓄力）",
+		["zh-tw"] = "次要（先蓄力）",
+	},
 	mloc_ability_variant_unknown = {
 		en = "Variant unknown",
 		["zh-cn"] = "使用方式未知",

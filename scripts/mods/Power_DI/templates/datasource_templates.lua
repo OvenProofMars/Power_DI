@@ -1298,6 +1298,8 @@ local function observe_native_ability_use(self, ability_type, actual, source)
         ability_type = ability_type,
         ability_name = ability.name,
         action_name = action,
+        previous_action_name = ability.name == "psyker_smite" and action == "action_use_power"
+            and component == weapon and weapon.previous_action_name or nil,
         charges_spent = charges,
         capture_source = source or "native_ability_use",
         time = get_gameplay_time(),
@@ -1321,7 +1323,7 @@ end
 
 local function record_husk_cast(unit_uuid, ability_type, template, action, source, start_time, event_kind, time)
     local rows = data_locations.PlayerAbilities()
-    rows[#rows + 1] = {
+    local row = {
         event_kind = event_kind or "cast",
         player_unit_uuid = unit_uuid,
         ability_type = ability_type,
@@ -1331,6 +1333,8 @@ local function record_husk_cast(unit_uuid, ability_type, template, action, sourc
         action_start_time = start_time,
         time = time or get_gameplay_time(),
     }
+    rows[#rows + 1] = row
+    return row
 end
 
 local function observe_discharge_sound(_, _, object_id, event_id)
@@ -1584,7 +1588,8 @@ local function observe_husk_ability(self, unit)
                     previous.deployment.observed_at = time
                 end
             elseif changed then
-                record_husk_cast(unit_uuid, ability_type, template, action, "husk_weapon_action", start, cast.event_kind)
+                local row = record_husk_cast(unit_uuid, ability_type, template, action, "husk_weapon_action", start, cast.event_kind)
+                if template == "psyker_smite" then row.previous_action_name = weapon.previous_action_name end
             end
         end
         if husk_shortcut_actions[action] and type(start) == "number"

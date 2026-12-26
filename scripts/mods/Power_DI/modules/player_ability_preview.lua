@@ -53,6 +53,14 @@ local aliases = {
     psyker_force_field_improved = "psyker_force_field",
 }
 local function variant(event, detector)
+    if detector == "psyker_smite" then
+        local previous = event.previous_action_name
+        if event.action_name == "action_use_power" then
+            if previous == "action_charge_target_sticky" then return "mloc_ability_variant_target_first" end
+            if previous == "action_charge_target_lock_on" then return "mloc_ability_variant_charge_first" end
+        end
+        return "mloc_ability_variant_unknown"
+    end
     local value = variants[event.action_name]
     if value then return value end
     if branching[aliases[detector] or detector] then return "mloc_ability_variant_unknown" end
@@ -147,6 +155,7 @@ return function(data)
                         local modern = native or history ~= nil
                         local out = row(unit, slot, name, event.capture_source, modern and "modern" or "legacy")
                         out.action_name, out.detector_template, out.time = event.action_name, detector, event.time
+                        out.previous_action_name = event.previous_action_name
                         out.use_variant = variant(event, detector)
                         if modern then
                             out.observed_uses = 1

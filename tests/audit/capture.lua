@@ -235,12 +235,14 @@ check("local ability use preserves native results and records actual evidence", 
     extension.fail = nil
 
     components.weapon_action.current_action_name = "action_use_power"
+    components.weapon_action.previous_action_name = "action_charge_target_sticky"
     local action = {_ability_extension = extension, _unit_data_extension = data}
     CLASS.ActionDamageTarget.start(action)
     local psyker = events[offset + 5]
     assert(psyker.event_kind == "native_use" and psyker.ability_name == "psyker_smite"
         and psyker.action_name == "action_use_power" and psyker.charges_spent == nil
-        and psyker.capture_source == "native_weapon_action")
+        and psyker.capture_source == "native_weapon_action"
+        and psyker.previous_action_name == "action_charge_target_sticky")
     data.is_resimulating = true
     CLASS.ActionDamageTarget.start(action)
     data.is_resimulating = false
@@ -536,6 +538,20 @@ check("husk casts count observed commit phases only", function()
         assert(#events == before_discharge + i and events[#events].ability_name == name
             and events[#events].capture_source == "husk_discharge_sound" and not events[#events].charge_delta)
     end
+    local before_burst = #events
+    equipped.grenade_ability = {name = "psyker_smite"}
+    inventory.wielded_slot = "slot_grenade_ability"
+    weapon.template_name, weapon.current_action_name, weapon.start_t = "psyker_smite", "action_charge_target", 20
+    update()
+    weapon.current_action_name, weapon.start_t = "action_charge_target_lock_on", 21
+    update()
+    assert(#events == before_burst) -- Charging and locking on are not uses.
+    weapon.current_action_name, weapon.start_t = "action_use_power", 22
+    weapon.previous_action_name = "action_charge_target_lock_on"
+    update()
+    update()
+    assert(#events == before_burst + 1 and events[#events].ability_name == "psyker_smite"
+        and events[#events].previous_action_name == "action_charge_target_lock_on")
     ScriptUnit = original_script_unit
     assert(dome.ability_name == "psyker_force_field_dome" and dome.action_start_time == 7
         and dome.event_kind == "deployment_attempt" and not dome.charge_delta)
@@ -545,7 +561,7 @@ check("husk casts count observed commit phases only", function()
     local shout = events[offset + 5]
     assert(shout.capture_source == "husk_combat_action" and shout.player_unit_uuid == uuid(actor))
     assert(shout.event_kind == "cast" and not shout.charge_delta)
-    assert(#coverage == coverage_offset + 8 + #direct_casts + #lunges + #discharge_variants)
+    assert(#coverage == coverage_offset + 9 + #direct_casts + #lunges + #discharge_variants)
     local by_name = {}
     for i = coverage_offset + 1, #coverage do
         local row = coverage[i]
