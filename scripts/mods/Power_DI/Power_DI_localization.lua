@@ -1088,9 +1088,29 @@ return {
 		["zh-tw"] = "放大瞄準",
 	},
 	mloc_ability_variant_flamethrower = {
-		en = "Flamethrower",
-		["zh-cn"] = "喷火",
-		["zh-tw"] = "噴火",
+		en = "Flamethrower (mode unknown)",
+		["zh-cn"] = "喷火（模式未知）",
+		["zh-tw"] = "噴火（模式未知）",
+	},
+	mloc_ability_variant_flame_cone = {
+		en = "Cone flame",
+		["zh-cn"] = "锥形喷火",
+		["zh-tw"] = "錐形噴火",
+	},
+	mloc_ability_variant_flame_circle = {
+		en = "Circular flame",
+		["zh-cn"] = "环形喷火",
+		["zh-tw"] = "環形噴火",
+	},
+	mloc_ability_variant_injection_close = {
+		en = "Close-range injection",
+		["zh-cn"] = "近距离注射",
+		["zh-tw"] = "近距離注射",
+	},
+	mloc_ability_variant_injection_lunge = {
+		en = "Lunging injection",
+		["zh-cn"] = "突进注射",
+		["zh-tw"] = "突進注射",
 	},
 	mloc_ability_variant_inject_ally = {
 		en = "Ally injection",

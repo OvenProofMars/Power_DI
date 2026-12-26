@@ -135,8 +135,8 @@ datasource_manager.activate_hooks = function()
     local installed = installed_hooks[class] or {}
     installed_hooks[class] = installed
     if not installed.consume_ability_usage_cost then
-        local function capture_results(self, ability_type, ...)
-            local ok, err = pcall(native_ability_observer, self, ability_type, select(2, ...))
+        local function capture_results(self, ability_type, telemetry_name, ...)
+            local ok, err = pcall(native_ability_observer, self, ability_type, select(2, ...), nil, telemetry_name)
             if not ok and not capture_failures.native_ability_use then
                 capture_failures.native_ability_use = true
                 mod:error("Capture failed in consume_ability_usage_cost: %s", tostring(err))
@@ -144,7 +144,7 @@ datasource_manager.activate_hooks = function()
             return ...
         end
         mod:hook(class, "consume_ability_usage_cost", function(func, self, ability_type, ...)
-            return capture_results(self, ability_type, func(self, ability_type, ...))
+            return capture_results(self, ability_type, select(3, ...), func(self, ability_type, ...))
         end)
         installed.consume_ability_usage_cost = true
     end

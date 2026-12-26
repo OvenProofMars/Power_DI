@@ -2,7 +2,8 @@ local mod = get_mod("Power_DI")
 local utilities, get_unit_uuid, get_position, get_gameplay_time, vector_to_string
 local observe_attack_report
 local Block = require("scripts/utilities/attack/block")
-local skull_states = require("scripts/settings/companion/companion_servo_skull_settings").STATES
+local skull_settings = require("scripts/settings/companion/companion_servo_skull_settings")
+local skull_states, skull_flame_types = skull_settings.STATES, skull_settings.FLAMETHROWER_TYPES
 local datasource_templates = {}
 local data_locations = {}
 
@@ -1270,7 +1271,12 @@ local function observe_local_abilities(self, unit)
 
 end
 
-local function observe_native_ability_use(self, ability_type, actual, source)
+local skull_telemetry_modes = {
+    cryptic_servo_skull_order_cone_flame = "cone",
+    cryptic_servo_skull_order_circle_flame = "circle",
+    cryptic_servo_skull_order_heal_ally = "inject_ally",
+}
+local function observe_native_ability_use(self, ability_type, actual, source, telemetry_name)
     if not self._is_local_unit or not self._unit_data_extension
         or self._unit_data_extension.is_resimulating
         or (ability_type ~= "combat_ability" and ability_type ~= "grenade_ability") then return end
@@ -1298,8 +1304,10 @@ local function observe_native_ability_use(self, ability_type, actual, source)
         ability_type = ability_type,
         ability_name = ability.name,
         action_name = action,
-        previous_action_name = ability.name == "psyker_smite" and action == "action_use_power"
-            and component == weapon and weapon.previous_action_name or nil,
+        previous_action_name = component == weapon and ((ability.name == "psyker_smite" and action == "action_use_power")
+            or (ability.name == "dauntless_syringe" and action == "action_use_syringe"))
+            and weapon.previous_action_name or nil,
+        skull_order_mode = ability.name == "cryptic_servo_skull_order" and skull_telemetry_modes[telemetry_name] or nil,
         charges_spent = charges,
         capture_source = source or "native_ability_use",
         time = get_gameplay_time(),
@@ -1369,8 +1377,9 @@ local function confirm_ability_attempt(owner, template, source, kind)
     -- retrying actions (Stimm Field) refresh this while they are observed.
     if time < pending.observed_at or time - pending.observed_at > 1 then return end
     state.deployment = nil
-    record_husk_cast(owner_id, pending.ability_type, template, pending.action, source,
+    local row = record_husk_cast(owner_id, pending.ability_type, template, pending.action, source,
         pending.start_time, kind, time)
+    row.previous_action_name = pending.previous_action_name
 end
 
 local function confirm_ability_deployment(unit, owner, template, source)
@@ -1396,7 +1405,12 @@ local function observe_skull_order(self, unit)
     local cache = mod.cache.ability_skull_states
     if active and cache[unit] == false then
         local action = state == skull_states.inject_ally and "inject_ally" or "flamethrower"
-        record_husk_cast(owner_id, "grenade_ability", "cryptic_servo_skull_order", action, "husk_servo_skull_state")
+        local row = record_husk_cast(owner_id, "grenade_ability", "cryptic_servo_skull_order", action, "husk_servo_skull_state")
+        if action == "flamethrower" then
+            local mode = GameSession.game_object_field(self._game_session, self._game_object_id, "flamethrower_type")
+            if mode == skull_flame_types.cone then row.skull_order_mode = "cone" end
+            if mode == skull_flame_types.circle then row.skull_order_mode = "circle" end
+        end
     end
     cache[unit] = active
 end
@@ -1572,6 +1586,7 @@ local function observe_husk_ability(self, unit)
                 local shield = template == "psyker_force_field" or template == "psyker_force_field_dome"
                 if changed then
                     local attempt = {template = template, action = action, start_time = start,
+                        previous_action_name = template == "dauntless_syringe" and weapon.previous_action_name or nil,
                         ability_type = ability_type, observed_at = time}
                     if shield then
                         local attempts = previous.shield_attempts
@@ -1583,7 +1598,8 @@ local function observe_husk_ability(self, unit)
                     else
                         previous.deployment = attempt
                     end
-                    record_husk_cast(unit_uuid, ability_type, template, action, "husk_weapon_action", start, cast.event_kind, time)
+                    local row = record_husk_cast(unit_uuid, ability_type, template, action, "husk_weapon_action", start, cast.event_kind, time)
+                    row.previous_action_name = attempt.previous_action_name
                 elseif not shield and previous.deployment then
                     previous.deployment.observed_at = time
                 end

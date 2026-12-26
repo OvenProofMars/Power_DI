@@ -53,6 +53,18 @@ local aliases = {
     psyker_force_field_improved = "psyker_force_field",
 }
 local function variant(event, detector)
+    if detector == "dauntless_syringe" then
+        local previous = event.previous_action_name
+        if previous == "action_select_lunge_or_use" then return "mloc_ability_variant_injection_close" end
+        if previous == "action_lunge_start" then return "mloc_ability_variant_injection_lunge" end
+        return "mloc_ability_variant_unknown"
+    end
+    if detector == "cryptic_servo_skull_order" then
+        local mode = event.skull_order_mode
+        if mode == "cone" then return "mloc_ability_variant_flame_cone" end
+        if mode == "circle" then return "mloc_ability_variant_flame_circle" end
+        if mode == "inject_ally" then return "mloc_ability_variant_inject_ally" end
+    end
     if detector == "psyker_smite" then
         local previous = event.previous_action_name
         if event.action_name == "action_use_power" then
@@ -156,6 +168,7 @@ return function(data)
                         local out = row(unit, slot, name, event.capture_source, modern and "modern" or "legacy")
                         out.action_name, out.detector_template, out.time = event.action_name, detector, event.time
                         out.previous_action_name = event.previous_action_name
+                        out.skull_order_mode = event.skull_order_mode
                         out.use_variant = variant(event, detector)
                         if modern then
                             out.observed_uses = 1

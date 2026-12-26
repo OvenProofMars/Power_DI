@@ -975,6 +975,45 @@ do
         and report.values_as_rows[1].values[1] == '2')
 end
 
+do
+    local archive = session('skull-syringe-variants')
+    archive.datasources.PlayerProfiles = {p = {name = 'Player', character_id = 'id'}}
+    archive.datasources.PlayerAbilityCoverage = {
+        {player_unit_uuid = 'p', ability_type = 'combat_ability', time = 0, equipped_ability = 'dauntless_syringe',
+            detector_template = 'dauntless_syringe', detector_supported = true},
+        {player_unit_uuid = 'p', ability_type = 'grenade_ability', time = 0, equipped_ability = 'cryptic_servo_skull_order',
+            detector_template = 'cryptic_servo_skull_order', detector_supported = true},
+    }
+    local events = {}
+    local function use(slot, name, kind, action, previous, mode)
+        events[#events + 1] = {player_unit_uuid = 'p', ability_type = slot, time = #events + 1,
+            ability_name = name, event_kind = kind, action_name = action,
+            previous_action_name = previous, skull_order_mode = mode}
+    end
+    local syringe, skull = 'dauntless_syringe', 'cryptic_servo_skull_order'
+    use('combat_ability', syringe, 'injection_attempt', 'action_use_syringe', 'action_lunge_start')
+    use('combat_ability', syringe, 'injection_confirmed', 'action_use_syringe', 'action_lunge_start')
+    use('combat_ability', syringe, 'native_use', 'action_use_syringe', 'action_select_lunge_or_use')
+    use('combat_ability', syringe, 'injection_confirmed', 'action_use_syringe')
+    use('grenade_ability', skull, 'cast', 'flamethrower', nil, 'cone')
+    use('grenade_ability', skull, 'native_use', 'action_companion_start_ability', nil, 'circle')
+    use('grenade_ability', skull, 'cast', 'flamethrower')
+    use('grenade_ability', skull, 'cast', 'inject_ally')
+    archive.datasources.PlayerAbilities = events
+    local template = stock_report('mloc_player_abilities_report', 'skull-syringe-variants')
+    local generated = fixture.observe(reports.generate_report(archive, template, false)); pump(generated, 400)
+    assert(not generated.error)
+    local groups = generated.value[1].data.child_rows
+    local function expect_variants(row, expected)
+        assert(row.child_columns.id.values[1] == tostring(#expected))
+        for _, name in ipairs(expected) do
+            assert(row.child_rows['mloc_ability_variant_' .. name].child_columns.id.values[1] == '1')
+        end
+    end
+    expect_variants(groups.mloc_combat_ability.child_rows[syringe], {'injection_close', 'injection_lunge', 'unknown'})
+    expect_variants(groups.mloc_blitz_ability.child_rows[skull], {'flame_cone', 'flame_circle', 'flamethrower', 'inject_ally'})
+end
+
 local function legacy_buff_report(id)
     local report = utilities.safe_clone(fixture.load('modules/stock_buff_report.lua').legacy)
     report.id = id

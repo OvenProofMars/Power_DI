@@ -274,6 +274,20 @@ check("local ability use preserves native results and records actual evidence", 
     expect_tuple(class.consume_ability_usage_cost(extension, "combat_ability"))
     assert(#events == offset + 8)
     mod:enable_all_hooks()
+    equipped.grenade_ability = {name = "cryptic_servo_skull_order"}
+    extension.actual = 1
+    for i, variant in ipairs({{"cone_flame", "cone"}, {"circle_flame", "circle"}, {"heal_ally", "inject_ally"}}) do
+        expect_tuple(class.consume_ability_usage_cost(extension, "grenade_ability", nil, nil,
+            "cryptic_servo_skull_order_" .. variant[1]))
+        local use = events[offset + 8 + i]
+        assert(#events == offset + 8 + i and use.skull_order_mode == variant[2] and use.charges_spent == 1)
+    end
+    equipped.grenade_ability = {name = "dauntless_syringe", usage_cost_type = "resource"}
+    components.weapon_action.current_action_name = "action_use_syringe"
+    components.weapon_action.previous_action_name = "action_select_lunge_or_use"
+    expect_tuple(class.consume_ability_usage_cost(extension, "grenade_ability"))
+    assert(events[offset + 12].previous_action_name == "action_select_lunge_or_use"
+        and not events[offset + 12].charges_spent)
 end)
 
 check("unresolved material collector", function()
@@ -770,16 +784,20 @@ check("deployment evidence matches one live attempt from its owner", function()
 
     NetworkLookup.assist_type_lookup = {"syringe_dauntless", "other"}
     equipped.grenade_ability = {name = "dauntless_syringe"}
+    weapon.previous_action_name = "action_lunge_start"
     action("dauntless_syringe", "action_use_syringe", 17)
     count = count + 1
     assert(#events == count and events[count].event_kind == "injection_attempt")
+    weapon.previous_action_name = "action_use_syringe"
+    action("dauntless_syringe", "none", 18) -- Confirmation arrives after the injection action.
     local assist = CLASS.PlayerManager.rpc_player_assisted_team
     assist(Managers.player, 7, "ally", 1, "recipient", 1, 2)
     assert(#events == count)
     assist(Managers.player, 7, "ally", 1, "recipient", 1, 1)
     count = count + 1
     assert(#events == count and events[count].event_kind == "injection_confirmed"
-        and events[count].ability_type == "grenade_ability")
+        and events[count].ability_type == "grenade_ability"
+        and events[count].previous_action_name == "action_lunge_start")
     assist(Managers.player, 7, "ally", 1, "another_recipient", 1, 1)
     assert(#events == count)
 
@@ -793,7 +811,8 @@ check("deployment evidence matches one live attempt from its owner", function()
     equipped.grenade_ability = {name = "cryptic_servo_skull_order"}
     update()
     local skull = unit(46, false, 1)
-    local skull_states = require("scripts/settings/companion/companion_servo_skull_settings").STATES
+    local skull_settings = require("scripts/settings/companion/companion_servo_skull_settings")
+    local skull_states, flame_types = skull_settings.STATES, skull_settings.FLAMETHROWER_TYPES
     fields[46] = {state = skull_states.flamethrower}
     local skull_extension = {_owner_unit = owner, _game_session = true, _game_object_id = 46}
     local observe_skull = CLASS.FlyingCompanionHuskMovementExtension.post_update
@@ -801,12 +820,20 @@ check("deployment evidence matches one live attempt from its owner", function()
     fields[46].state = skull_states.following
     observe_skull(skull_extension, skull)
     assert(#events == count)
-    fields[46].state = skull_states.flamethrower
-    observe_skull(skull_extension, skull)
-    fields[46].state = skull_states.flamethrower_shooting
-    observe_skull(skull_extension, skull)
-    count = count + 1
-    assert(#events == count and events[count].action_name == "flamethrower")
+    for _, mode in ipairs({"cone", "circle"}) do
+        fields[46].flamethrower_type = flame_types[mode]
+        observe_skull(skull_extension, skull) -- Selecting a mode does not dispatch an order.
+        assert(#events == count)
+        fields[46].state = skull_states.flamethrower
+        observe_skull(skull_extension, skull)
+        fields[46].state = skull_states.flamethrower_shooting
+        observe_skull(skull_extension, skull)
+        count = count + 1
+        assert(#events == count and events[count].action_name == "flamethrower"
+            and events[count].skull_order_mode == mode)
+        fields[46].state = skull_states.following
+        observe_skull(skull_extension, skull)
+    end
     fields[46].state = skull_states.following
     observe_skull(skull_extension, skull)
     fields[46].state = skull_states.inject_ally
